@@ -372,7 +372,7 @@
     overlay.classList.remove("kls-hidden");
     // timeupdate fires several times a second; rebuilding the buttons each time would
     // swap them out from under a click, so only rebuild when something visible changed.
-    const renderKey = [cue.start, cue.ko, cue.ja, state.settings.showTranslation, state.settings.showHanja, state.settings.showGloss, state.glossVersion, state.settings.readingMode, state.selectedWord, state.meta.videoId, Object.keys(state.savedCards).length, Object.keys((state.vocabLog && state.vocabLog.words) || {}).length, Object.keys((state.vocabLog && state.vocabLog.videos) || {}).length].join("|");
+    const renderKey = [cue.start, cue.ko, cue.ja, state.settings.showTranslation, state.settings.showHanja, state.settings.showGloss, state.glossVersion, state.settings.readingMode, state.selectedWord, state.meta.videoId, Object.keys(state.savedCards).length, vocabCount("words"), vocabCount("videos")].join("|");
     if (renderKey === state.overlayKey && overlay.firstChild) return;
     state.overlayKey = renderKey;
     const rows = Aligned.rowsForMode(state.settings.readingMode);
@@ -434,19 +434,24 @@
     }
     const latest = await storageGet(["vocabLog"]);
     if (state.meta.videoId !== targetVideoId) return;
-    const baseStore = VocabLog.normalizeStore(latest.vocabLog || state.vocabLog);
+    const baseStore = VocabLog.normalizeStore(latest.vocabLog);
     const res = VocabLog.recordVideo(baseStore, targetMeta, targetCues);
-    state.vocabLog = res.store;
+    state.vocabLog = VocabLog.buildIndex(res.store);
     if (res.added) {
       state.newlyRecordedVideoId = targetVideoId;
-      const toWrite = typeof VocabLog.compactForStorage === "function" ? VocabLog.compactForStorage(res.store) : res.store;
-      await storageSet({ vocabLog: toWrite });
+      await storageSet(VocabLog.storagePayload(res.store));
       state.vocabRecordNote = `単語帳記録 +${res.uniqueWords}語`;
     } else if (res.reason === "already_recorded") {
       state.vocabRecordNote = "単語帳記録済み";
     }
     refreshThumbButtons();
     if (state.dockEl) renderDock();
+  }
+
+  // state.vocabLog is the slim index (see VocabLog.buildIndex); sizes are precomputed.
+  function vocabCount(kind) {
+    const c = state.vocabLog && state.vocabLog.counts;
+    return c ? c[kind] || 0 : 0;
   }
 
   async function saveWordCard(analysis, cue) {
@@ -478,7 +483,13 @@
       context: cue?.ko || key,
       jaContext: cue?.ja || ""
     }] : [];
-    const loggedWord = state.vocabLog && state.vocabLog.words ? (state.vocabLog.words[analysis.lemma || key] || state.vocabLog.words[key]) : null;
+    // The full log (with occurrences) is not kept in memory; read it only for this one lookup.
+    let loggedWord = null;
+    if (state.vocabLog && state.vocabLog.words && (state.vocabLog.words[analysis.lemma || key] !== undefined || state.vocabLog.words[key] !== undefined)) {
+      const full = await storageGet(["vocabLog"]);
+      const fw = (full.vocabLog && full.vocabLog.words) || {};
+      loggedWord = fw[analysis.lemma || key] || fw[key] || null;
+    }
     const mergedOccs = VocabLog
       ? VocabLog.mergeOccurrences(VocabLog.mergeOccurrences(existing.occurrences, loggedWord && loggedWord.occurrences), newOcc)
       : newOcc;
@@ -1706,9 +1717,9 @@
 
     const task = async () => {
       try {
-        const latest = await storageGet(["vocabLog"]);
-        const latestStore = VocabLog.normalizeStore(latest.vocabLog || state.vocabLog);
-        state.vocabLog = latestStore;
+        const latest = await storageGet(["vocabIndex"]);
+        const latestStore = latest.vocabIndex ? VocabLog.normalizeIndex(latest.vocabIndex) : state.vocabLog;
+        if (latest.vocabIndex) state.vocabLog = latestStore;
         if (isVideoRecorded(vid, latestStore)) {
           delete state.quickStatus[vid];
           refreshThumbButtons();
@@ -1729,12 +1740,11 @@
         let recordedResult = null;
         await (vocabRecordQueue = vocabRecordQueue.then(async () => {
           const curLatest = await storageGet(["vocabLog"]);
-          const baseStore = VocabLog.normalizeStore(curLatest.vocabLog || state.vocabLog);
+          const baseStore = VocabLog.normalizeStore(curLatest.vocabLog);
           const res = VocabLog.recordVideo(baseStore, meta, cues);
-          state.vocabLog = res.store;
+          state.vocabLog = VocabLog.buildIndex(res.store);
           if (res.added) {
-            const toWrite = typeof VocabLog.compactForStorage === "function" ? VocabLog.compactForStorage(res.store) : res.store;
-            await storageSet({ vocabLog: toWrite });
+            await storageSet(VocabLog.storagePayload(res.store));
           }
           recordedResult = res;
         }).catch(() => {}));
@@ -1948,21 +1958,28 @@
   }
 
   async function init(initialMeta) {
-    const stored = await storageGet(["settings", "savedCards", "vocabLog", "dockCollapsed", "activation"]);
+    const stored = await storageGet(["settings", "savedCards", "vocabIndex", "dockCollapsed", "activation"]);
     state.dockCollapsed = Boolean(stored.dockCollapsed);
     if (stored.settings) state.settings = { ...DEFAULT_SETTINGS, ...stored.settings };
     if (stored.savedCards && typeof stored.savedCards === "object") state.savedCards = stored.savedCards;
-    state.vocabLog = VocabLog ? VocabLog.normalizeStore(stored.vocabLog) : null;
-    if (VocabLog && typeof VocabLog.compactForStorage === "function" && needsVocabLogCompaction(stored.vocabLog)) {
-      setTimeout(() => {
-        vocabRecordQueue = vocabRecordQueue.then(async () => {
-          const latest = await storageGet(["vocabLog"]);
-          if (needsVocabLogCompaction(latest.vocabLog || stored.vocabLog)) {
-            const compacted = VocabLog.compactForStorage(latest.vocabLog || state.vocabLog);
-            await storageSet({ vocabLog: compacted });
-          }
-        }).catch(() => {});
-      }, 2000);
+    // Every tab keeps only the slim index. The full log is read once, here, when no index exists
+    // yet (first run after the update) and compacted/indexed through the shared write queue.
+    state.vocabLog = VocabLog ? VocabLog.normalizeIndex(stored.vocabIndex) : null;
+    if (VocabLog && !stored.vocabIndex) {
+      vocabRecordQueue = vocabRecordQueue.then(async () => {
+        const latest = await storageGet(["vocabLog", "vocabIndex"]);
+        if (latest.vocabIndex) {
+          state.vocabLog = VocabLog.normalizeIndex(latest.vocabIndex);
+        } else if (latest.vocabLog) {
+          const payload = VocabLog.storagePayload(latest.vocabLog);
+          await storageSet(payload);
+          state.vocabLog = payload.vocabIndex;
+        } else {
+          return;
+        }
+        refreshThumbButtons();
+        renderDock();
+      }).catch(() => {});
     }
     state.activation = Activation ? Activation.normalize(stored.activation) : null;
     if (initialMeta) state.meta = { ...state.meta, ...initialMeta };
@@ -2024,8 +2041,9 @@
           renderDock();
           syncToCurrentTime();
         }
-        if (changes.vocabLog) {
-          state.vocabLog = VocabLog ? VocabLog.normalizeStore(changes.vocabLog.newValue) : null;
+        if (changes.vocabIndex || changes.vocabLog) {
+          if (changes.vocabIndex) state.vocabLog = VocabLog ? VocabLog.normalizeIndex(changes.vocabIndex.newValue) : null;
+          else state.vocabLog = VocabLog ? VocabLog.buildIndex(changes.vocabLog.newValue) : null;
           refreshThumbButtons();
           renderLauncher();
           renderDock();

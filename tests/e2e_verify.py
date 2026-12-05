@@ -186,6 +186,7 @@ def run_e2e() -> None:
             assert "mock_youtube.html" in page.url, "Quick record must not navigate away"
             assert page.evaluate("window.__KLS_QUICK_CALLS__") == ["quick_new_1"]
             assert page.evaluate("Boolean(JSON.parse(localStorage.getItem('kls:vocabLog') || '{}').videos?.quick_new_1)") is True
+            assert page.evaluate("Boolean(JSON.parse(localStorage.getItem('kls:vocabIndex') || '{}').videos?.quick_new_1)") is True, "vocabIndex must be written next to vocabLog"
             # Clicking again on the newly recorded video skips duplicate fetch
             page.locator('.kls-card-rec[data-kls-vid="quick_new_1"]').click()
             assert page.evaluate("window.__KLS_QUICK_CALLS__.length") == 1, "Second click on recorded video must skip"

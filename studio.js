@@ -677,8 +677,7 @@
           const next = VocabLog.removeVideo(state.vocabLog, v.videoId);
           if (next.removed) {
             state.vocabLog = next.store;
-            const toWrite = typeof VocabLog.compactForStorage === "function" ? VocabLog.compactForStorage(state.vocabLog) : state.vocabLog;
-            await storageSet({ vocabLog: toWrite });
+            await storageSet(VocabLog.storagePayload(state.vocabLog));
             state.freqMessage = `「${v.title || v.videoId}」の記録を削除しました`;
             renderAll();
           }
@@ -744,8 +743,7 @@
       }
     });
     state.vocabLog = store;
-    const toWrite = typeof VocabLog.compactForStorage === "function" ? VocabLog.compactForStorage(store) : store;
-    await storageSet({ vocabLog: toWrite, savedCards: state.savedCards });
+    await storageSet({ ...VocabLog.storagePayload(store), savedCards: state.savedCards });
     state.freqMessage = `${updated}語の意味を補完しました`;
     renderAll();
   }

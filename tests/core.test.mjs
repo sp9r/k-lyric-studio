@@ -627,3 +627,33 @@ test("error log: merges same kind/video/target, caps at 500, summarizes and expo
   assert.equal(ErrLog.filterEntries(log, "caption_not_found").length, 1);
   assert.equal(ErrLog.sortEntries(log, "count")[0].kind, "translate_line_failed");
 });
+
+test("vocab index: slim index gives the same markers and stats as the full log", () => {
+  const VL = require("../lib/vocab_log.js");
+  const full = {
+    version: 1,
+    videos: {
+      v1: { videoId: "v1", title: "A", wordCounts: { "설레다": 2, "기분": 1 } },
+      v2: { videoId: "v2", title: "B", wordCounts: { "설레다": 1 } }
+    },
+    words: {
+      "설레다": { key: "설레다", videoCount: 2, totalCount: 3, occurrences: [{ videoId: "v1", sec: 3, context: "x".repeat(50) }] },
+      "기분": { key: "기분", videoCount: 1, totalCount: 1, occurrences: [] }
+    }
+  };
+  const idx = VL.buildIndex(full);
+  assert.deepEqual(idx.counts, { words: 2, videos: 2 });
+  assert.equal(idx.words["설레다"], 2);
+  assert.equal(idx.words["설레다"].occurrences, undefined);
+  assert.ok(JSON.stringify(idx).length < JSON.stringify(full).length);
+  assert.deepEqual(VL.normalizeIndex(null).counts, { words: 0, videos: 0 });
+  const payload = VL.storagePayload(full);
+  assert.deepEqual(payload.vocabIndex.counts, { words: 2, videos: 2 });
+  assert.ok(payload.vocabLog.words["설레다"]);
+
+  for (const [word, vid] of [["설레다", "v1"], ["설레다", "other"], ["기분", "v1"], ["기분", ""], ["없는말", "v1"]]) {
+    assert.deepEqual(Dict.getWordMarker(word, {}, idx, vid), Dict.getWordMarker(word, {}, full, vid), `${word}/${vid}`);
+  }
+  const cues = [{ ko: "설레다 기분 없는말" }];
+  assert.deepEqual(Dict.computeVocabularyStats(cues, {}, idx, { excludeVideoId: "v1" }), Dict.computeVocabularyStats(cues, {}, full, { excludeVideoId: "v1" }));
+});
