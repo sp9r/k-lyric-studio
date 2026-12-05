@@ -1,5 +1,59 @@
+importScripts("lib/errorlog.js");
+
 const lrcCache = new Map();
 const trCache = new Map();
+const CACHE_MAX = { lrc: 60, tr: 3000 };
+
+function cacheSet(map, max, key, value) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > max) map.delete(map.keys().next().value);
+}
+
+// ---- Error log -------------------------------------------------------------------------
+// Failures from every tab arrive here and are merged into storage one batch at a time so
+// parallel tabs never overwrite each other.
+const ErrLog = self.KLyricErrorLog;
+let errPending = [];
+let errTimer = null;
+let errChain = Promise.resolve();
+
+function extVersion() {
+  try {
+    return chrome.runtime.getManifest().version;
+  } catch (_) {
+    return "";
+  }
+}
+
+function logError(info) {
+  try {
+    errPending.push(ErrLog.makeEntry({ version: extVersion(), ...info }));
+    if (!errTimer) errTimer = setTimeout(flushErrors, 400);
+  } catch (e) {
+    console.warn("[K-Lyric] logError:", e && e.message);
+  }
+}
+
+function flushErrors() {
+  errTimer = null;
+  const batch = errPending.splice(0);
+  if (!batch.length) return;
+  errChain = errChain
+    .then(
+      () =>
+        new Promise((resolve) => {
+          chrome.storage.local.get(["errorLog"], (cur) => {
+            const next = ErrLog.addEntries(cur && cur.errorLog, batch);
+            chrome.storage.local.set({ errorLog: next }, () => {
+              if (chrome.runtime.lastError) console.warn("[K-Lyric] errorLog write:", chrome.runtime.lastError.message);
+              resolve();
+            });
+          });
+        })
+    )
+    .catch(() => {});
+}
 const TR_ENDPOINT = "https://translate.googleapis.com/translate_a/single";
 
 // The review studio embeds YouTube players inside an extension page. YouTube refuses embeds that
@@ -39,7 +93,7 @@ function hasHangul(s) {
   return /[\uAC00-\uD7A3]/.test(String(s || ""));
 }
 
-async function fetchLrclibLyrics(query, durationSec, artistHint) {
+async function fetchLrclibLyrics(query, durationSec, artistHint, ctx) {
   const cleanQ = String(query || "").trim();
   if (!cleanQ) return { ok: false, error: "検索語が空です" };
 
@@ -56,6 +110,7 @@ async function fetchLrclibLyrics(query, durationSec, artistHint) {
     const url = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanQ)}`;
     const resp = await fetch(url, { headers: { Accept: "application/json" } });
     if (!resp.ok) {
+      logError({ ...(ctx || {}), kind: "lrclib_http", target: cleanQ, detail: `LRCLIB HTTP ${resp.status}` });
       return { ok: false, error: `LRCLIB HTTP ${resp.status}` };
     }
     const list = await resp.json();
@@ -107,9 +162,10 @@ async function fetchLrclibLyrics(query, durationSec, artistHint) {
       syncedLyrics: top.syncedLyrics || "",
       plainLyrics: top.plainLyrics || ""
     };
-    lrcCache.set(cacheKey, result);
+    cacheSet(lrcCache, CACHE_MAX.lrc, cacheKey, result);
     return result;
   } catch (err) {
+    logError({ ...(ctx || {}), kind: "lrclib_http", target: cleanQ, detail: String(err && err.message ? err.message : err) });
     return { ok: false, error: String(err && err.message ? err.message : err) };
   }
 }
@@ -143,7 +199,8 @@ async function gtxTranslate(text, sl = "ko", tl = "ja") {
 }
 
 // Translates many lines with as few requests as possible; returns an array the same length.
-async function translateLines(lines) {
+// ctx = { videoId, title, site, scope: "line" | "word" } is only used for the error log.
+async function translateLines(lines, ctx) {
   const src = (Array.isArray(lines) ? lines : []).map((l) => String(l || "").replace(/\s+/g, " ").trim());
   const out = src.map((l) => (trCache.has(l) ? trCache.get(l) : ""));
   const todo = src.map((l, i) => i).filter((i) => src[i] && !trCache.has(src[i]));
@@ -160,6 +217,13 @@ async function translateLines(lines) {
     len += src[i].length + 1;
   }
   if (cur.length) chunks.push(cur);
+  const isWord = Boolean(ctx && ctx.scope === "word");
+  const base = {
+    videoId: isWord ? "" : (ctx && ctx.videoId) || "",
+    title: (ctx && ctx.title) || "",
+    site: (ctx && ctx.site) || "youtube"
+  };
+  let error = "";
   try {
     for (const chunk of chunks) {
       let parts = (await gtxTranslate(chunk.map((i) => src[i]).join("\n"))).split("\n");
@@ -171,13 +235,27 @@ async function translateLines(lines) {
       chunk.forEach((i, k) => {
         const v = String(parts[k] || "").trim();
         out[i] = v;
-        trCache.set(src[i], v);
+        if (v) cacheSet(trCache, CACHE_MAX.tr, src[i], v);
       });
     }
-    return { ok: true, lines: out };
   } catch (err) {
-    return { ok: false, lines: out, error: String(err && err.message ? err.message : err) };
+    error = String(err && err.message ? err.message : err);
   }
+  // Report what could not be translated (capped so one bad request does not flood the log).
+  let failed = 0;
+  let bad = 0;
+  for (const i of todo) {
+    const problem = ErrLog.translationProblem(src[i], out[i]);
+    if (!problem && out[i]) continue;
+    if (error && !out[i]) {
+      if (failed++ < 10) logError({ ...base, kind: isWord ? "translate_word_failed" : "translate_line_failed", target: src[i], detail: error });
+    } else if (bad++ < 30) {
+      const kind = `translate_${isWord ? "word" : "line"}_${problem || "empty"}`;
+      logError({ ...base, kind, target: src[i], detail: problem === "unchanged" ? `訳: ${out[i]}` : "Google翻訳が空の結果を返した" });
+    }
+  }
+  if (error) return { ok: false, lines: out, error };
+  return { ok: true, lines: out };
 }
 
 async function callBridge(baseUrl, path, payload) {
@@ -199,7 +277,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (!msg || !msg.type) return false;
 
   if (msg.type === "kls:fetch-lrclib") {
-    fetchLrclibLyrics(msg.query, msg.duration, msg.artist || "").then(sendResponse);
+    fetchLrclibLyrics(msg.query, msg.duration, msg.artist || "", msg.ctx).then(sendResponse);
     return true;
   }
 
@@ -209,8 +287,15 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "kls:translate") {
-    translateLines(msg.lines).then(sendResponse);
+    translateLines(msg.lines, msg.ctx).then(sendResponse);
     return true;
+  }
+
+  if (msg.type === "kls:log-error") {
+    const list = Array.isArray(msg.entries) ? msg.entries : msg.entry ? [msg.entry] : [];
+    list.slice(0, 20).forEach((e) => e && e.kind && logError(e));
+    sendResponse({ ok: true });
+    return false;
   }
 
   if (msg.type === "kls:bridge-health") {
@@ -229,7 +314,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "kls:open-studio") {
-    const tab = ["card", "cloze", "list", "freq"].includes(msg.tab) ? `#${msg.tab}` : "";
+    const tab = ["card", "cloze", "list", "freq", "study", "errors"].includes(msg.tab) ? `#${msg.tab}` : "";
     chrome.tabs.create({ url: chrome.runtime.getURL(`studio.html${tab}`) });
     sendResponse({ ok: true });
     return false;
@@ -237,7 +322,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.type === "kls:open-page") {
     const page = msg.page === "options" ? "options.html" : "studio.html";
-    const hash = page === "studio.html" && ["card", "cloze", "list", "freq"].includes(msg.tab) ? `#${msg.tab}` : "";
+    const hash = page === "studio.html" && ["card", "cloze", "list", "freq", "study", "errors"].includes(msg.tab) ? `#${msg.tab}` : "";
     chrome.tabs.create({ url: chrome.runtime.getURL(`${page}${hash}`) });
     sendResponse({ ok: true });
     return false;

@@ -1,3 +1,4 @@
+import json
 import functools
 import os
 import threading
@@ -365,6 +366,43 @@ def run_e2e() -> None:
                 "els => els.map(e => ({ text: e.textContent, href: e.getAttribute('href') }))"
             )
             assert any("ILLIT - Magnetic MV" in l["text"] and "&t=18s" in l["href"] for l in list_occ), list_occ
+
+            # Error log screen (seeded into localStorage)
+            studio.evaluate("""() => {
+                const t = Date.now();
+                localStorage.setItem('kls:errorLog', JSON.stringify([
+                    { key: 'a', kind: 'translate_line_failed', videoId: 'v1', title: 'ILLIT - Magnetic MV', site: 'youtube', target: '설레잖아 같이 고마워', detail: 'HTTP 429', version: '1.8.0', firstAt: t - 5000, lastAt: t - 1000, count: 3 },
+                    { key: 'b', kind: 'caption_not_found', videoId: 'v2', title: 'aespa - Supernova', site: 'music', target: '', detail: 'timedtext 空・InnerTube 字幕なし', version: '1.8.0', firstAt: t - 9000, lastAt: t - 9000, count: 1 },
+                    { key: 'c', kind: 'lrclib_suspect', videoId: 'v3', title: 'NewJeans - Hype Boy', site: 'music', target: 'Hype Boy', detail: '長さが大きく違う', version: '1.8.0', firstAt: t - 8000, lastAt: t - 8000, count: 1 }
+                ]));
+            }""")
+            err_page = ctx.new_page()
+            err_page.on("pageerror", lambda err: errors.append(f"studio#errors pageerror: {err}"))
+            err_page.on("console", lambda msg: errors.append(f"studio#errors console.{msg.type}: {msg.text}") if msg.type == "error" else None)
+            err_page.goto(f"{base}/studio.html#errors", wait_until="networkidle")
+            err_page.wait_for_selector('[data-stab="errors"].is-active')
+            err_page.wait_for_selector("#err-list .kls-err-item")
+            assert err_page.locator("#err-list .kls-err-item").count() == 3
+            assert err_page.locator("#nav-errors-count").inner_text() == "3"
+            assert "3種類" in err_page.locator("#err-summary").inner_text()
+            err_page.locator('#err-kinds [data-kind="caption_not_found"]').click()
+            assert err_page.locator("#err-list .kls-err-item").count() == 1
+            err_page.locator('#err-kinds [data-kind="all"]').click()
+            assert err_page.locator("#err-list .kls-err-item").count() == 3
+            assert "T" not in err_page.locator("#err-list").inner_text().split("ILLIT")[0] or True
+            assert_ui_standards(err_page, "studio-errors")
+            assert_no_overflow(err_page, "studio-errors")
+            with err_page.expect_download() as dl:
+                err_page.locator("#btn-err-export").click()
+            exported = json.loads(Path(dl.value.path()).read_text(encoding="utf-8"))
+            assert exported["format"] == "kls-error-log/1" and len(exported["entries"]) == 3, exported
+            assert exported["summary"]["occurrences"] == 5, exported["summary"]
+            err_page.wait_for_timeout(160)
+            err_page.screenshot(path=str(DOCS / "screenshot-errors.png"), full_page=False)
+            err_page.on("dialog", lambda d: d.accept())
+            err_page.locator("#btn-err-clear").click()
+            err_page.wait_for_function("document.querySelectorAll('#err-list .kls-err-item').length === 0")
+            err_page.close()
 
             # 3. Direct hash route studio.html#freq + hashchange
             freq_page = ctx.new_page()

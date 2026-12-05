@@ -37,6 +37,13 @@
         <span id="nav-list-count" class="ui-nav-count">0</span>
       </button>
 
+      <div class="ui-nav-section">記録</div>
+      <button data-stab="errors" type="button" class="ui-nav-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        <span>エラーログ</span>
+        <span id="nav-errors-count" class="ui-nav-count">0</span>
+      </button>
+
       <div class="ui-sidebar-foot">
         <a href="options.html" class="ui-nav-item">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.74 0-1.25.4-1.51 1z"></path></svg>
@@ -293,6 +300,45 @@
             <div id="freq-video-list" class="kls-word-list"></div>
           </details>
         </section>
+
+        <!-- 5. Error log view -->
+        <section id="pane-errors" class="kls-section-stack kls-hidden">
+          <div class="ui-page-head">
+            <div>
+              <h1>エラーログ</h1>
+              <p id="err-summary">失敗は自動で記録されます。</p>
+            </div>
+            <div class="ui-actions">
+              <button id="btn-err-clear" type="button" class="kls-btn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>
+                <span>すべて消す</span>
+              </button>
+              <button id="btn-err-export" type="button" class="kls-btn is-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>JSONで書き出す</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ui-panel">
+            <div id="err-kinds" class="kls-word-list"></div>
+          </div>
+
+          <div class="kls-toolbar">
+            <select id="err-filter" class="kls-select" style="width:auto;">
+              <option value="all">すべての種類</option>
+            </select>
+            <select id="err-sort" class="kls-select" style="width:auto;">
+              <option value="recent">新しい順</option>
+              <option value="count">回数が多い順</option>
+            </select>
+          </div>
+
+          <div class="ui-panel">
+            <div id="err-list" class="kls-word-list"></div>
+          </div>
+          <div id="err-more" class="kls-muted"></div>
+        </section>
       </div>
     </main>
   </div>
@@ -325,6 +371,8 @@
   <script src="lib/dictionary.js"></script>
   <script src="lib/srs.js"></script>
   <script src="lib/vocab_log.js"></script>
+  <script src="lib/errorlog.js"></script>
+  <script src="studio_errors.js"></script>
   <script src="studio.js"></script>
 </body>
 </html>

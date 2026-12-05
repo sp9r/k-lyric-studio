@@ -587,3 +587,43 @@ test("vocab_log: lines are stored clipped to 120 chars and compaction keeps text
   const legacy = VocabLog.normalizeStore({ videos: {}, words: { 단어: { key: "단어", occurrences: [{ videoId: "z", sec: 3 }] } } });
   assert.equal(VocabLog.pickExamples(legacy.words["단어"].occurrences, 3).items.length, 0);
 });
+
+const ErrLog = require("../lib/errorlog.js");
+
+test("error log: merges same kind/video/target, caps at 500, summarizes and exports", () => {
+  const e1 = ErrLog.makeEntry({ kind: "translate_line_failed", videoId: "v1", title: "T", target: "안녕", detail: "x", version: "1.8.0" }, 1000);
+  const e2 = ErrLog.makeEntry({ kind: "translate_line_failed", videoId: "v1", title: "T", target: "안녕", detail: "y" }, 2000);
+  const e3 = ErrLog.makeEntry({ kind: "caption_not_found", videoId: "v2", site: "music" }, 3000);
+  let log = ErrLog.addEntries([], [e1, e2, e3]);
+  assert.equal(log.length, 2);
+  const merged = log.find((e) => e.kind === "translate_line_failed");
+  assert.equal(merged.count, 2);
+  assert.equal(merged.lastAt, 2000);
+  assert.equal(merged.firstAt, 1000);
+  assert.equal(merged.detail, "y");
+
+  const sum = ErrLog.summarize(log);
+  assert.equal(sum.entries, 2);
+  assert.equal(sum.occurrences, 3);
+  assert.equal(sum.kinds[0].kind, "translate_line_failed");
+
+  const many = Array.from({ length: 620 }, (_, i) => ({ kind: "translate_word_failed", videoId: "", target: "w" + i }));
+  const capped = ErrLog.addEntries([], many.map((m, i) => ErrLog.makeEntry(m, 10000 + i)));
+  assert.equal(capped.length, ErrLog.MAX_ENTRIES);
+  assert.ok(capped.some((e) => e.target === "w619"));
+  assert.ok(!capped.some((e) => e.target === "w0"));
+
+  assert.equal(ErrLog.makeEntry({ kind: "x", target: "가".repeat(500) }).target.length, 120);
+  assert.equal(ErrLog.translationProblem("안녕", ""), "empty");
+  assert.equal(ErrLog.translationProblem("안녕", "안녕"), "unchanged");
+  assert.equal(ErrLog.translationProblem("안녕", "こんにちは"), "");
+  assert.equal(ErrLog.translationProblem("", ""), "");
+
+  const payload = ErrLog.exportPayload(log, "1.8.0", Date.UTC(2026, 11, 6));
+  assert.equal(payload.format, "kls-error-log/1");
+  assert.equal(payload.exportedAt, "2026-12-06T00:00:00.000Z");
+  assert.equal(payload.entries.length, 2);
+  assert.equal(payload.entries[0].kindLabel.length > 0, true);
+  assert.equal(ErrLog.filterEntries(log, "caption_not_found").length, 1);
+  assert.equal(ErrLog.sortEntries(log, "count")[0].kind, "translate_line_failed");
+});

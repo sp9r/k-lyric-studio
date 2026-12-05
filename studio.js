@@ -14,8 +14,10 @@
     card: "単語カード",
     cloze: "穴埋めクイズ",
     list: "単語一覧・管理",
-    freq: "頻出単語帳"
+    freq: "頻出単語帳",
+    errors: "エラーログ"
   };
+  const TABS = ["card", "cloze", "list", "freq", "errors"];
 
   function esc(s) {
     return Aligned ? Aligned.escapeHtml(s) : String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -82,7 +84,8 @@
     revealed: false,
     clozeIdx: 0,
     clozeAnswered: null,
-    freqMessage: ""
+    freqMessage: "",
+    errorLog: []
   };
 
   const meaningInFlight = new Set();
@@ -232,8 +235,9 @@
     });
     const topTitle = document.getElementById("topbar-title");
     if (topTitle) topTitle.textContent = TAB_TITLES[state.tab] || "単語カード";
-    ["card", "cloze", "list", "freq"].forEach((t) => {
-      document.getElementById(`pane-${t}`).classList.toggle("kls-hidden", state.tab !== t);
+    TABS.forEach((t) => {
+      const pane = document.getElementById(`pane-${t}`);
+      if (pane) pane.classList.toggle("kls-hidden", state.tab !== t);
     });
   }
 
@@ -692,6 +696,7 @@
     renderClozePane();
     renderListPane();
     renderFreqPane();
+    if (window.KLSStudioErrors) window.KLSStudioErrors.render(state.errorLog);
   }
 
   function downloadText(filename, content, mime) {
@@ -747,17 +752,26 @@
 
   function tabFromHash() {
     const h = String(location.hash || "").replace(/^#/, "").trim();
-    return ["card", "cloze", "list", "freq"].includes(h) ? h : "";
+    return TABS.includes(h) ? h : "";
   }
 
   function switchTab(next) {
-    if (!["card", "cloze", "list", "freq"].includes(next)) return;
+    if (!TABS.includes(next)) return;
     state.tab = next;
     renderAll();
   }
 
   async function init() {
-    const res = await storageGet(["savedCards", "vocabLog", "settings"]);
+    const res = await storageGet(["savedCards", "vocabLog", "settings", "errorLog"]);
+    state.errorLog = Array.isArray(res.errorLog) ? res.errorLog : [];
+    if (window.KLSStudioErrors) {
+      window.KLSStudioErrors.init({
+        save: async (list) => {
+          state.errorLog = list;
+          await storageSet({ errorLog: list });
+        }
+      });
+    }
     if (res.settings) state.settings = { ...state.settings, ...res.settings };
     if (VocabLog) state.vocabLog = VocabLog.normalizeStore(res.vocabLog);
     if (res.savedCards && Object.keys(res.savedCards).length) {
@@ -782,6 +796,10 @@
 
     if (typeof chrome !== "undefined" && chrome.storage && chrome.storage.onChanged) {
       chrome.storage.onChanged.addListener((changes) => {
+        if (changes.errorLog) {
+          state.errorLog = Array.isArray(changes.errorLog.newValue) ? changes.errorLog.newValue : [];
+          if (window.KLSStudioErrors) window.KLSStudioErrors.render(state.errorLog);
+        }
         if (changes.vocabLog && VocabLog) {
           state.vocabLog = VocabLog.normalizeStore(changes.vocabLog.newValue);
           buildQueue();

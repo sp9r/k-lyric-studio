@@ -84,6 +84,7 @@
         chrome.storage.local.set(obj, () => {
           if (chrome.runtime && chrome.runtime.lastError) {
             console.warn("[K-Lyric] storage.set:", chrome.runtime.lastError.message);
+            reportError("storage_write_failed", { target: Object.keys(obj || {}).join(","), detail: chrome.runtime.lastError.message });
           }
           resolve();
         });
@@ -108,6 +109,21 @@
       });
     }
     return Promise.resolve({ ok: false, error: "runtime unavailable" });
+  }
+
+  // Failures are sent to the background page, which merges and stores them (error log screen).
+  // Never throws: reporting must not break the feature that failed.
+  let errorReports = 0;
+  function errCtx() {
+    const m = (typeof state !== "undefined" && state && state.meta) || {};
+    return { videoId: m.videoId || "", title: m.title || "", site: m.isMusic ? "music" : "youtube" };
+  }
+  function reportError(kind, info) {
+    try {
+      if (errorReports++ >= 60) return;
+      if (!(typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage)) return;
+      chrome.runtime.sendMessage({ type: "kls:log-error", entries: [{ ...errCtx(), ...(info || {}), kind }] }, () => void (chrome.runtime && chrome.runtime.lastError));
+    } catch (_) {}
   }
 
   function formatSec(sec) {
@@ -715,9 +731,12 @@
     // fills in step by step instead of waiting for everything.
     for (let i = 0; i < missing.length && i < 2000; i += 300) {
       const slice = missing.slice(i, i + 300);
-      const res = await sendBg({ type: "kls:translate", lines: slice });
+      const res = await sendBg({ type: "kls:translate", lines: slice, ctx: { ...errCtx(), scope: "word" } });
       if (seq !== state.loadSeq) return;
-      if (!res || !Array.isArray(res.lines)) break;
+      if (!res || !Array.isArray(res.lines)) {
+        reportError("translate_word_failed", { videoId: "", target: slice[0], detail: "翻訳の依頼に応答がない" });
+        break;
+      }
       slice.forEach((w, k) => {
         const v = shortMeaning(res.lines[k]);
         if (v) {
@@ -730,6 +749,7 @@
     const keys = Object.keys(cache);
     if (keys.length > GLOSS_CACHE_MAX) keys.slice(0, keys.length - GLOSS_CACHE_MAX).forEach((k) => delete cache[k]);
     storageSet({ glossCache: cache });
+    glossCacheLoaded = null;
   }
 
   // Fill in Japanese for lines that have no translation (LRCLIB lyrics, pasted LRC).
@@ -740,8 +760,9 @@
     if (!targets.length) return;
     state.translationNote = "訳を取得中";
     renderDock();
-    const res = await sendBg({ type: "kls:translate", lines: targets.map(({ c }) => c.ko) });
+    const res = await sendBg({ type: "kls:translate", lines: targets.map(({ c }) => c.ko), ctx: { ...errCtx(), scope: "line" } });
     if (seq !== state.loadSeq) return;
+    if (!res || !Array.isArray(res.lines)) reportError("translate_line_failed", { target: targets[0] ? targets[0].c.ko : "", detail: "翻訳の依頼に応答がない" });
     if (res && Array.isArray(res.lines)) {
       targets.forEach(({ i }, k) => {
         if (res.lines[k] && state.rawCues[i]) {
@@ -1330,6 +1351,9 @@
 
     let captionError = "";
     let fastMeta = null;
+    // Failed attempts are only written to the error log when no source worked in the end;
+    // a failure that a later fallback recovered is not something to fix.
+    const attempts = [];
 
     if (!state.meta.isMusic) {
       // Regular YouTube: try track URL from playerResponse via background first
@@ -1357,6 +1381,8 @@
             applyLoadedCues(merged, "YouTube字幕");
             return;
           }
+        } else {
+          attempts.push({ kind: "timedtext_failed", target: String(koTrack.languageCode || "ko"), detail: `timedtext 直接取得: ${(koResp && koResp.error) || "空の応答"}` });
         }
       }
     }
@@ -1366,7 +1392,7 @@
     // title/author/durationSec when the bar/player had ad text or stale info.
     if (location.hostname === "www.youtube.com" || location.hostname === "music.youtube.com") {
       try {
-        const fast = await fetchInnerTubePlayer(vid, state.meta);
+        const fast = await fetchInnerTubePlayer(vid, state.meta, attempts);
         if (stale()) return;
         if (fast && fast.meta) {
           fastMeta = fast.meta;
@@ -1384,7 +1410,9 @@
           applyLoadedCues(fast.cues, "YouTube字幕");
           return;
         }
-      } catch (_) {}
+      } catch (err) {
+        attempts.push({ kind: "innertube_failed", target: vid, detail: String((err && err.message) || err) });
+      }
     }
 
     // Regular YouTube: try player captions before falling back to LRCLIB.
@@ -1427,12 +1455,15 @@
     ].filter((q, i, arr) => q && arr.indexOf(q) === i);
 
     let plainFallbackLyrics = "";
+    let suspectNote = "";
+    let lrcHttpError = "";
     const dur =
       (Number(state.meta.durationSec) > 0 ? Number(state.meta.durationSec) : 0) ||
       (state.videoEl && !isActualAdPlaying(state.videoEl) && Number.isFinite(state.videoEl.duration) ? state.videoEl.duration : 0);
     for (const query of queries) {
-      const lrcResp = await sendBg({ type: "kls:fetch-lrclib", query, duration: dur, artist: artistHint });
+      const lrcResp = await sendBg({ type: "kls:fetch-lrclib", query, duration: dur, artist: artistHint, ctx: errCtx() });
       if (stale()) return;
+      if (lrcResp && !lrcResp.ok && /HTTP|fetch|Failed|network/i.test(String(lrcResp.error || ""))) lrcHttpError = String(lrcResp.error);
       // On regular YouTube many videos are not songs (vlogs, variety shows). Only trust a
       // lyrics hit when the title says it is a song (MVs run longer than the track), or when
       // the lengths match; otherwise a random song would be laid over a talk video.
@@ -1444,6 +1475,10 @@
           applyLoadedCues(parsed, "LRCLIB 同期歌詞");
           return;
         }
+      }
+      if (lrcResp && lrcResp.ok && lrcResp.syncedLyrics && !trusted && !suspectNote) {
+        const gap = dur > 0 && Number(lrcResp.duration) > 0 ? Math.round(Math.abs(Number(lrcResp.duration) - dur)) : -1;
+        suspectNote = `${lrcResp.artistName || "?"} - ${lrcResp.trackName || "?"}（歌詞の長さ ${Math.round(Number(lrcResp.duration) || 0)}秒、動画 ${Math.round(dur)}秒${gap >= 0 ? `、差 ${gap}秒` : ""}）を不採用`;
       }
       if (!plainFallbackLyrics && state.meta.isMusic && lrcResp && lrcResp.ok && lrcResp.plainLyrics) {
         plainFallbackLyrics = lrcResp.plainLyrics;
@@ -1481,6 +1516,17 @@
 
     state.sourceLabel = captionError ? `字幕未検出（${captionError}）` : "字幕未検出";
     renderDock();
+    if (!stale()) {
+      for (const a of attempts) reportError(a.kind, { target: a.target, detail: a.detail });
+      if (suspectNote) reportError("lrclib_suspect", { target: String(state.meta.title || vid), detail: suspectNote });
+      else if ((state.meta.isMusic || looksLikeSongTitle(state.meta.title)) && queries.length) {
+        reportError("lrclib_no_match", { target: queries[0], detail: lrcHttpError || `検索語 ${queries.length}通りで同期歌詞なし` });
+      }
+      reportError("caption_not_found", {
+        target: String(state.meta.title || vid),
+        detail: [captionError || "字幕トラックなし", plainFallbackLyrics ? "同期なしの歌詞のみあり" : ""].filter(Boolean).join(" / ")
+      });
+    }
   }
 
   function captionErrorLabel(res) {
@@ -1540,23 +1586,33 @@
     return u.toString();
   }
 
-  async function fetchCaptionWithFallback(baseUrl) {
+  async function fetchCaptionWithFallback(baseUrl, notes, label) {
     if (!baseUrl) return null;
+    let why = "";
     try {
       const res = await fetch(withJson3Param(baseUrl), { credentials: "omit" });
       if (res.ok) {
         const text = await res.text();
         if (text) return JSON.parse(text);
+        why = "HTTP 200 だが本文が空";
+      } else {
+        why = `HTTP ${res.status}`;
       }
-    } catch (_) {}
+    } catch (e) {
+      why = String((e && e.message) || e);
+    }
     try {
       const resp = await sendBg({ type: "kls:fetch-caption", baseUrl });
       if (resp && resp.ok && resp.json3) return resp.json3;
-    } catch (_) {}
+      why += ` / 背景ページ経由: ${(resp && resp.error) || "失敗"}`;
+    } catch (e) {
+      why += ` / 背景ページ経由: ${String((e && e.message) || e)}`;
+    }
+    if (Array.isArray(notes)) notes.push({ kind: "timedtext_failed", target: label || "", detail: `timedtext 取得: ${why}` });
     return null;
   }
 
-  async function fetchInnerTubePlayer(videoId, fallbackMeta) {
+  async function fetchInnerTubePlayer(videoId, fallbackMeta, notes) {
     const resp = await fetch("/youtubei/v1/player?prettyPrint=false", {
       method: "POST",
       credentials: "omit",
@@ -1587,11 +1643,11 @@
 
     let cues = [];
     if (koTrack && koTrack.baseUrl) {
-      const koJson = await fetchCaptionWithFallback(koTrack.baseUrl);
+      const koJson = await fetchCaptionWithFallback(koTrack.baseUrl, notes, "ko");
       if (koJson) {
         let jaJson = null;
         if (jaTrack && jaTrack.baseUrl) {
-          jaJson = await fetchCaptionWithFallback(jaTrack.baseUrl);
+          jaJson = await fetchCaptionWithFallback(jaTrack.baseUrl, notes, "ja");
         }
         cues = cuesFromCaptionPair(koJson, jaJson);
       }
@@ -1693,7 +1749,8 @@
           if (state.dockEl) renderDock();
         }
         return { status: recordedResult && recordedResult.added ? "recorded" : "already_recorded" };
-      } catch (_) {
+      } catch (err) {
+        reportError("innertube_failed", { videoId: vid, title: (fallbackMeta && fallbackMeta.title) || "", target: vid, detail: String((err && err.message) || err) });
         state.quickStatus[vid] = "error";
         refreshThumbButtons();
         if (state.meta.videoId === vid) renderLauncher();
@@ -1865,6 +1922,31 @@
     return false;
   }
 
+  // Uncaught exceptions raised by this extension's own scripts (content.js / page_hook.js).
+  function installErrorHooks() {
+    let extId = "";
+    try {
+      extId = (chrome.runtime && chrome.runtime.id) || "";
+    } catch (_) {}
+    if (!extId) return;
+    window.addEventListener("error", (e) => {
+      try {
+        const file = String((e && e.filename) || "");
+        if (!file.includes(extId)) return;
+        reportError("script_exception", { target: `${file.split("/").pop()}:${e.lineno || 0}`, detail: String((e && e.message) || "") });
+      } catch (_) {}
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      try {
+        const r = e && e.reason;
+        const stack = String((r && r.stack) || "");
+        if (!stack.includes(extId)) return;
+        const first = (stack.split("\n").find((l) => l.includes(extId)) || "").trim().split("/").pop();
+        reportError("script_exception", { target: first || "promise", detail: String((r && r.message) || r) });
+      } catch (_) {}
+    });
+  }
+
   async function init(initialMeta) {
     const stored = await storageGet(["settings", "savedCards", "vocabLog", "dockCollapsed", "activation"]);
     state.dockCollapsed = Boolean(stored.dockCollapsed);
@@ -1890,6 +1972,7 @@
     renderDock();
     renderLauncher();
     setupQuickRecordObserver();
+    installErrorHooks();
 
     window.addEventListener("message", (event) => {
       if (event.source !== window || !event.data) return;

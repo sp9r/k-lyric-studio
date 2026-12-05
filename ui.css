@@ -767,6 +767,32 @@ button, input, select, textarea { font: inherit; }
   background: var(--ui-accent);
 }
 
+/* Error log rows */
+.kls-err-kind {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.2fr) 64px minmax(90px, auto);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 14px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--ui-border);
+  color: var(--ui-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kls-err-kind:last-child { border-bottom: 0; }
+.kls-err-kind:hover { background: var(--ui-subtle); }
+.kls-err-kind.is-active { background: var(--ui-subtle); box-shadow: inset 3px 0 0 var(--ui-accent); }
+.kls-err-kind-n { font-size: 12px; color: var(--ui-muted); text-align: right; font-variant-numeric: tabular-nums; }
+.kls-err-target { font-size: 13.5px; word-break: break-word; }
+@media (max-width: 760px) {
+  .kls-err-kind { grid-template-columns: 1fr auto; }
+  .kls-err-kind .kls-freq-track { display: none; }
+}
+
 /* Collapsible Secondary Panels */
 .kls-details-panel > summary {
   padding: 10px 14px;
