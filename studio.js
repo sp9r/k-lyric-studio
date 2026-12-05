@@ -15,9 +15,10 @@
     cloze: "穴埋めクイズ",
     list: "単語一覧・管理",
     freq: "頻出単語帳",
+    understand: "動画を分かるために",
     errors: "エラーログ"
   };
-  const TABS = ["card", "cloze", "list", "freq", "errors"];
+  const TABS = ["card", "cloze", "list", "freq", "understand", "errors"];
 
   function esc(s) {
     return Aligned ? Aligned.escapeHtml(s) : String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -695,7 +696,35 @@
     renderClozePane();
     renderListPane();
     renderFreqPane();
+    renderUnderstandPane();
     if (window.KLSStudioErrors) window.KLSStudioErrors.render(state.errorLog);
+  }
+
+  // Heavy (analyses every recorded line), so it is only drawn while its tab is open.
+  function renderUnderstandPane(message) {
+    if (!window.KLSStudioUnderstand || !VocabLog || state.tab !== "understand") return;
+    window.KLSStudioUnderstand.render(state.vocabLog, state.savedCards, message || state.understandMessage || "");
+  }
+
+  async function addUnderstandWords(rows) {
+    const list = (rows || []).filter((r) => r && r.entry && !state.savedCards[r.key]);
+    for (const r of list) {
+      state.savedCards[r.key] = VocabLog.toStudyCard(r.entry, state.savedCards[r.key]);
+    }
+    if (list.length) await storageSet({ savedCards: state.savedCards });
+    state.understandMessage = list.length ? `${list.length}語を覚えるリストに追加しました` : "追加できる単語がありません";
+    buildQueue();
+    renderAll();
+  }
+
+  function understandExampleHtml(o, words) {
+    const hit = (words || []).find((w) => o.context && o.context.includes(w)) || o.surface;
+    return `
+      <li class="kls-ex-item">
+        <div class="kls-ex-ko" lang="ko">${highlightWord(o.context, o.surface || hit)}</div>
+        ${o.jaContext ? `<div class="kls-ex-ja" lang="ja">${esc(o.jaContext)}</div>` : ""}
+        <div class="kls-ex-src">${o.isMusic ? `<span class="kls-ex-tag">Music</span>` : ""}${occLinkHtml(o)}</div>
+      </li>`;
   }
 
   function downloadText(filename, content, mime) {
@@ -761,6 +790,14 @@
 
   async function init() {
     const res = await storageGet(["savedCards", "vocabLog", "settings", "errorLog"]);
+    if (window.KLSStudioUnderstand) {
+      window.KLSStudioUnderstand.init({
+        exampleHtml: understandExampleHtml,
+        examplesHtml: renderExamplesHtml,
+        speak: speakKo,
+        addWords: addUnderstandWords
+      });
+    }
     state.errorLog = Array.isArray(res.errorLog) ? res.errorLog : [];
     if (window.KLSStudioErrors) {
       window.KLSStudioErrors.init({

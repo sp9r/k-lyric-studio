@@ -657,3 +657,41 @@ test("vocab index: slim index gives the same markers and stats as the full log",
   const cues = [{ ko: "설레다 기분 없는말" }];
   assert.deepEqual(Dict.computeVocabularyStats(cues, {}, idx, { excludeVideoId: "v1" }), Dict.computeVocabularyStats(cues, {}, full, { excludeVideoId: "v1" }));
 });
+
+const Understand = require("../lib/understand.js");
+
+test("understand: grammar ranking counts dictionary-matched patterns, coverage and study list are ordered", () => {
+  const store = {
+    version: 1,
+    videos: { v1: { videoId: "v1", title: "A", site: "youtube" }, v2: { videoId: "v2", title: "B", site: "music" } },
+    words: {
+      "설레다": { key: "설레다", surfaceSample: "설레잖아", videoCount: 2, totalCount: 6, occurrences: [
+        { videoId: "v1", sec: 1, surface: "설레잖아", context: "정말 설레잖아" },
+        { videoId: "v2", sec: 2, surface: "설레잖아", context: "너무 설레잖아" }
+      ] },
+      "마음": { key: "마음", surfaceSample: "마음이", videoCount: 1, totalCount: 3, occurrences: [{ videoId: "v1", sec: 5, surface: "마음이", context: "내 마음이 뛰어" }] },
+      "나": { key: "나", surfaceSample: "나", videoCount: 1, totalCount: 1, occurrences: [] }
+    }
+  };
+  const g = Understand.rankGrammar(store, { examples: 2 });
+  const jan = g.find((r) => r.label === "-잖아");
+  assert.ok(jan);
+  assert.equal(jan.count, 2);
+  assert.equal(jan.videoCount, 2);
+  assert.equal(jan.kind, "ending");
+  assert.equal(jan.examples[0].isMusic, true, "YouTube Music line comes first");
+  const part = g.find((r) => r.label === "-이");
+  assert.equal(part.kind, "particle");
+  assert.ok(g[0].count >= g[g.length - 1].count);
+
+  const ranked = Understand.rankVocabulary(store, { "설레잖아": { surface: "설레잖아" } });
+  assert.deepEqual(ranked.rows.map((r) => r.key), ["설레다", "마음", "나"]);
+  assert.equal(Math.round(ranked.rows[2].coverage), 100);
+  assert.equal(ranked.rows[0].saved, true);
+  assert.deepEqual(Understand.studyList(ranked).map((r) => r.key), ["마음", "나"]);
+  assert.equal(Understand.studyList(ranked, 1).length, 1);
+  const sum = Understand.coverageSummary(ranked);
+  assert.equal(sum.milestones[sum.milestones.length - 1].all, true);
+  assert.equal(sum.reach.find((r) => r.target === 50).n, 1);
+  assert.ok(sum.savedPct > 55 && sum.savedPct < 65);
+});

@@ -65,7 +65,7 @@ def assert_ui_standards(page, label: str, *, allow_empty_primary: bool = False) 
     if res["sidebarVisible"]:
         assert 192 <= res["sidebarWidth"] <= 220, f"{label}: Sidebar width out of range: {res['sidebarWidth']}"
     if res["bottomVisible"]:
-        assert len(res["bottomItems"]) == 5, f"{label}: Expected 5 bottom nav items, got {res['bottomItems']}"
+        assert len(res["bottomItems"]) in (5, 6), f"{label}: Expected 5 or 6 bottom nav items, got {res['bottomItems']}"
         assert all(i["height"] >= 44 and i["hasSvg"] and i["text"] for i in res["bottomItems"]), (
             f"{label}: Mobile bottom nav items invalid: {res['bottomItems']}"
         )
@@ -404,6 +404,42 @@ def run_e2e() -> None:
             err_page.locator("#btn-err-clear").click()
             err_page.wait_for_function("document.querySelectorAll('#err-list .kls-err-item').length === 0")
             err_page.close()
+
+            # Understanding tab: coverage, grammar ranking with real example lines, study list -> queue
+            studio.evaluate("""() => {
+                const log = JSON.parse(localStorage.getItem('kls:vocabLog'));
+                log.words['친구'] = { key: '친구', lemma: '친구', surfaceSample: '친구가', meaning: '友達', pos: '名詞', videoCount: 1, totalCount: 4, lastSeenAt: 3000,
+                    occurrences: [{ videoId: 'v2', title: 'ILLIT - Cherish', isMusic: true, sec: 70, url: 'https://music.youtube.com/watch?v=v2&t=70s', surface: '친구가', context: '친구가 필요해', jaContext: '友達が必要' }] };
+                log.videos['v2'].wordCounts['친구'] = 4;
+                localStorage.setItem('kls:vocabLog', JSON.stringify(log));
+            }""")
+            studio.reload(wait_until="networkidle")
+            studio.locator('[data-stab="understand"]').click()
+            studio.wait_for_selector("#ud-coverage .kls-ud-row")
+            assert studio.locator("#ud-words .kls-word-item").count() >= 1
+            assert "%" in studio.locator("#ud-reach").inner_text()
+            assert studio.locator("#ud-grammar .kls-word-item").count() >= 1, "grammar ranking needs at least one pattern"
+            studio.locator("#ud-words-filter").select_option("all")
+            assert studio.locator("#ud-words .kls-word-item").count() >= 2
+            studio.locator("#ud-words-filter").select_option("unlearned")
+            assert_ui_standards(studio, "studio-understand")
+            assert_no_overflow(studio, "studio-understand")
+            studio.wait_for_timeout(160)
+            studio.screenshot(path=str(DOCS / "screenshot-understand.png"), full_page=False)
+            before_saved = studio.evaluate("Object.keys(JSON.parse(localStorage.getItem('kls:savedCards') || '{}')).length")
+            studio.locator("#btn-ud-add").click()
+            studio.wait_for_function("document.getElementById('ud-status').textContent.includes('追加しました')")
+            after_saved = studio.evaluate("Object.keys(JSON.parse(localStorage.getItem('kls:savedCards') || '{}')).length")
+            assert after_saved == before_saved + 1, (before_saved, after_saved)
+            studio.evaluate("""() => {
+                const log = JSON.parse(localStorage.getItem('kls:vocabLog'));
+                delete log.words['친구'];
+                delete log.videos['v2'].wordCounts['친구'];
+                localStorage.setItem('kls:vocabLog', JSON.stringify(log));
+                const cards = JSON.parse(localStorage.getItem('kls:savedCards'));
+                delete cards['친구'];
+                localStorage.setItem('kls:savedCards', JSON.stringify(cards));
+            }""")
 
             # 3. Direct hash route studio.html#freq + hashchange
             freq_page = ctx.new_page()

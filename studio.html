@@ -37,6 +37,12 @@
         <span id="nav-list-count" class="ui-nav-count">0</span>
       </button>
 
+      <div class="ui-nav-section">理解</div>
+      <button data-stab="understand" type="button" class="ui-nav-item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg>
+        <span>動画を分かるために</span>
+      </button>
+
       <div class="ui-nav-section">記録</div>
       <button data-stab="errors" type="button" class="ui-nav-item">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
@@ -301,6 +307,61 @@
           </details>
         </section>
 
+        <!-- 4b. Understanding view -->
+        <section id="pane-understand" class="kls-section-stack kls-hidden">
+          <div class="ui-page-head">
+            <div>
+              <h1>動画を分かるために</h1>
+              <p id="ud-summary">記録した動画・曲から、覚える効果が高い順に並べています。</p>
+            </div>
+            <div class="ui-actions">
+              <button id="btn-ud-add" type="button" class="kls-btn is-primary">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                <span>次の20語を覚えるリストへ追加</span>
+              </button>
+            </div>
+          </div>
+          <div id="ud-status" class="kls-muted"></div>
+
+          <div class="ui-panel">
+            <h2 class="kls-ud-h">まず覚える単語：何語で何%分かるか</h2>
+            <p id="ud-reach" class="kls-muted"></p>
+            <div id="ud-coverage" class="kls-ud-list"></div>
+          </div>
+
+          <div class="ui-panel">
+            <div class="kls-toolbar">
+              <h2 class="kls-ud-h" style="flex:1;margin:0;">よく出る文法（語尾・助詞）</h2>
+              <select id="ud-grammar-kind" class="kls-select" style="width:auto;">
+                <option value="all">語尾と助詞</option>
+                <option value="ending">語尾だけ</option>
+                <option value="particle">助詞だけ</option>
+              </select>
+            </div>
+            <div id="ud-grammar" class="kls-word-list"></div>
+            <button id="ud-grammar-more" type="button" class="kls-btn kls-hidden">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <span>もっと見る</span>
+            </button>
+          </div>
+
+          <div class="ui-panel">
+            <div class="kls-toolbar">
+              <h2 class="kls-ud-h" style="flex:1;margin:0;">覚える順の単語リスト</h2>
+              <select id="ud-words-filter" class="kls-select" style="width:auto;">
+                <option value="unlearned">未登録だけ</option>
+                <option value="all">登録済みも含める</option>
+              </select>
+              <select id="ud-words-limit" class="kls-select" style="width:auto;">
+                <option value="30">上位30語</option>
+                <option value="100">上位100語</option>
+                <option value="300">上位300語</option>
+              </select>
+            </div>
+            <div id="ud-words" class="kls-word-list"></div>
+          </div>
+        </section>
+
         <!-- 5. Error log view -->
         <section id="pane-errors" class="kls-section-stack kls-hidden">
           <div class="ui-page-head">
@@ -356,6 +417,10 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
       <span>頻出</span>
     </button>
+    <button data-mob-tab="understand" type="button" class="ui-bottom-item">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="5"></circle><circle cx="12" cy="12" r="1"></circle></svg>
+      <span>理解</span>
+    </button>
     <button data-mob-tab="list" type="button" class="ui-bottom-item">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
       <span>一覧</span>
@@ -372,7 +437,9 @@
   <script src="lib/srs.js"></script>
   <script src="lib/vocab_log.js"></script>
   <script src="lib/errorlog.js"></script>
+  <script src="lib/understand.js"></script>
   <script src="studio_errors.js"></script>
+  <script src="studio_understand.js"></script>
   <script src="studio.js"></script>
 </body>
 </html>
