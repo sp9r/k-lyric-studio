@@ -1065,7 +1065,7 @@
       const status = document.getElementById("learn-send-status");
       const btn = document.getElementById("btn-send-learn");
       const st = await storageGet(["settings"]);
-      const base = LS && LS.normalizeBase(st.settings && st.settings.learnSyncUrl);
+      const base = LS && LS.normalizeBase((st.settings && st.settings.learnSyncUrl) || "https://raspberrypi.tail026ab1.ts.net/klearn/");
       if (!base) {
         status.textContent = "オプションの「学習アプリの同期サーバーURL」を入れてください。";
         return;

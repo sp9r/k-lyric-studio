@@ -13,7 +13,7 @@
     autoTranslateVocab: true,
     enableBridge: false,
     bridgeUrl: "http://127.0.0.1:8788",
-    learnSyncUrl: ""
+    learnSyncUrl: "https://raspberrypi.tail026ab1.ts.net/klearn/"
   };
 
   function hasChromeStorage() {
