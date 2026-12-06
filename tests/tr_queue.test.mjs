@@ -177,3 +177,14 @@ test("queue skips its turn right after a normal translation request", async () =
   assert.equal((await e.run()).skipped, "recent");
   assert.equal(e.calls.length, before);
 });
+
+test("lemmaFallback: particle is not attached to a verb stem; -는 after a verb is adnominal", () => {
+  const dict = { "있다": "ある、いる", "가게": "店" };
+  const lookup = (k) => dict[k] || "";
+  const a = TrQ.lemmaFallback("있는", lookup);
+  assert.equal(a.stem, "있다");
+  assert.match(a.suffixMeaning, /連体形/);
+  const b = TrQ.lemmaFallback("가게가", lookup);
+  assert.equal(b.stem, "가게");
+  assert.equal(TrQ.lemmaFallback("있가", lookup), null);
+});

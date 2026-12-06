@@ -657,7 +657,25 @@
     const el = document.getElementById("freq-auto-progress");
     if (!el) return;
     const all = Object.entries((store && store.words) || {}).filter(([k]) => TrQ && TrQ.hasHangul(k));
-    const done = all.filter(([, w]) => w && w.meaning).length;
+    let done = all.filter(([, w]) => w && w.meaning).length;
+    // Most translations live only under "tr:" keys until the log is saved again, so count those
+    // too (read in chunks, at most once a minute) instead of reporting only meanings in the log.
+    if (hasChromeStorage()) {
+      const cache = state.trCountCache;
+      if (!cache || Date.now() - cache.at > 60 * 1000 || cache.total !== all.length) {
+        const missing = all.filter(([, w]) => !(w && w.meaning)).map(([k]) => k);
+        for (let i = 0; i < missing.length; i += 2000) {
+          const chunk = missing.slice(i, i + 2000);
+          const found = await storageGet(chunk.map((k) => "tr:" + k));
+          for (const k of chunk) {
+            const v = found["tr:" + k];
+            if (v && TrQ.isUsableTranslation(k, v)) state.trFill[k] = v;
+          }
+        }
+        state.trCountCache = { at: Date.now(), total: all.length };
+      }
+      done = all.filter(([k, w]) => (w && w.meaning) || state.trFill[k]).length;
+    }
     const fmt = (t) => new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
     let text = `訳あり ${done} / ${all.length}語（${all.length ? Math.round((done / all.length) * 100) : 0}%）`;
     if (hasChromeStorage()) {
