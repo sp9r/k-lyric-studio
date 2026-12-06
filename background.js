@@ -245,37 +245,95 @@ function noteTrBlocked(reason) {
   return until;
 }
 
-// Persistent cache of line/word translations so a replayed song is not sent again.
-const TR_STORE_MAX = 4000;
-let trStoreLoaded = null;
-let trStoreTimer = null;
+// Stored translations: every line and word that was ever translated is kept under its own key
+// ("tr:" + text) with no size limit, and Google is asked only for text that has no stored
+// translation. Only the keys a request needs are read, so tabs and the worker stay light.
+// (Before v1.8.4 words were capped at 6,000 in glossCache while the word log held ~30,000, so
+// evicted words were sent again, and line translations were not stored at all.)
+const TR_KEY_PREFIX = "tr:";
+const TR_STORE_VERSION = 2;
+let trMigrated = null;
+let trPending = {};
+let trPendingTimer = null;
 
-function loadTrStore() {
-  if (!trStoreLoaded) {
-    trStoreLoaded = new Promise((resolve) => {
-      try {
-        chrome.storage.local.get(["trCache"], (s) => {
-          const obj = s && s.trCache && typeof s.trCache === "object" ? s.trCache : {};
-          for (const [k, v] of Object.entries(obj)) if (!trCache.has(k) && v) trCache.set(k, v);
-          resolve();
-        });
-      } catch (_) {
-        resolve();
-      }
-    });
-  }
-  return trStoreLoaded;
+function trKey(text) {
+  return TR_KEY_PREFIX + text;
 }
 
-function saveTrStoreSoon() {
-  if (trStoreTimer) return;
-  trStoreTimer = setTimeout(() => {
-    trStoreTimer = null;
-    const entries = [...trCache.entries()].slice(-TR_STORE_MAX);
+function storageGet(keys) {
+  return new Promise((resolve) => {
     try {
-      chrome.storage.local.set({ trCache: Object.fromEntries(entries) });
-    } catch (_) {}
-  }, 1500);
+      chrome.storage.local.get(keys, (s) => resolve(s || {}));
+    } catch (_) {
+      resolve({});
+    }
+  });
+}
+
+function storageSetAsync(obj) {
+  return new Promise((resolve) => {
+    try {
+      chrome.storage.local.set(obj, () => {
+        if (chrome.runtime.lastError) logError({ kind: "storage_write_failed", target: "訳の保存", detail: chrome.runtime.lastError.message });
+        resolve();
+      });
+    } catch (_) {
+      resolve();
+    }
+  });
+}
+
+// One-time move of translations that already exist elsewhere into the per-key store:
+// glossCache (word glosses), the v1.8.3 trCache object, and meanings in the word log.
+function migrateTrStore() {
+  if (!trMigrated) {
+    trMigrated = (async () => {
+      const s = await storageGet(["trStoreVersion", "glossCache", "trCache"]);
+      if (Number(s.trStoreVersion) >= TR_STORE_VERSION) return;
+      const add = {};
+      const put = (text, value) => {
+        const t = String(text || "").replace(/\s+/g, " ").trim();
+        const v = String(value || "").trim();
+        if (t && v) add[trKey(t)] = v;
+      };
+      for (const [k, v] of Object.entries(s.glossCache || {})) put(k, v);
+      for (const [k, v] of Object.entries(s.trCache || {})) put(k, v);
+      const vl = await storageGet(["vocabLog"]);
+      const words = vl.vocabLog && vl.vocabLog.words ? vl.vocabLog.words : {};
+      for (const [k, w] of Object.entries(words)) if (w && w.meaning) put(k, w.meaning);
+      const existing = await storageGet(Object.keys(add));
+      for (const k of Object.keys(existing)) delete add[k];
+      if (Object.keys(add).length) await storageSetAsync(add);
+      await storageSetAsync({ trStoreVersion: TR_STORE_VERSION });
+      try {
+        chrome.storage.local.remove(["trCache"]);
+      } catch (_) {}
+    })().catch((e) => console.warn("[K-Lyric] translation store migration:", e && e.message));
+  }
+  return trMigrated;
+}
+
+// Loads stored translations of the given texts into the in-memory cache.
+async function lookupStored(texts) {
+  await migrateTrStore();
+  const need = [...new Set(texts.filter((t) => t && !trCache.has(t)))];
+  if (!need.length) return;
+  const found = await storageGet(need.map(trKey));
+  for (const t of need) {
+    const v = found[trKey(t)];
+    if (v) cacheSet(trCache, CACHE_MAX.tr, t, v);
+  }
+}
+
+function persistTranslations(pairs) {
+  for (const [t, v] of pairs) if (t && v) trPending[trKey(t)] = v;
+  if (trPendingTimer || !Object.keys(trPending).length) return;
+  trPendingTimer = setTimeout(() => {
+    trPendingTimer = null;
+    const batch = trPending;
+    trPending = {};
+    storageSetAsync(batch);
+  }, 800);
 }
 
 // One request at a time, at least TR_MIN_GAP_MS apart, across all tabs.
@@ -318,7 +376,7 @@ async function gtxRequest(text, sl, tl) {
 // ctx = { videoId, title, site, scope: "line" | "word" } is only used for the error log.
 async function translateLines(lines, ctx) {
   const src = (Array.isArray(lines) ? lines : []).map((l) => String(l || "").replace(/\s+/g, " ").trim());
-  await loadTrStore();
+  await lookupStored(src);
   await loadTrBlock();
   const out = src.map((l) => (trCache.has(l) ? trCache.get(l) : ""));
   if (trBlock.until > Date.now() && src.some((l) => l && !trCache.has(l))) {
@@ -380,7 +438,7 @@ async function translateLines(lines, ctx) {
     if (err && err.name === "TranslateBlockedError") blockedUntil = err.until;
     error = String(err && err.message ? err.message : err);
   }
-  if (todo.some((i) => out[i])) saveTrStoreSoon();
+  persistTranslations(todo.filter((i) => out[i]).map((i) => [src[i], out[i]]));
   if (blockedUntil) {
     // Already logged once as translate_rate_limited; the lines will be retried after the pause.
     return { ok: false, lines: out, error: "translate_blocked", blockedUntil };

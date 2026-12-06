@@ -8,8 +8,8 @@ import { fileURLToPath } from "url";
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-function makeEnv(fetchImpl) {
-  const store = {};
+function makeEnv(fetchImpl, initial = {}) {
+  const store = JSON.parse(JSON.stringify(initial));
   const calls = [];
   const env = { store, calls };
   const chrome = {
@@ -83,4 +83,28 @@ test("a redirect to google.com/sorry pauses translation and is logged once", asy
   assert.equal(e.calls.length, 1);
   assert.ok(e.store.trBlock.until - Date.now() > 25 * 60 * 1000);
   assert.deepEqual(e.store.errorLog.map((x) => x.kind), ["translate_rate_limited"]);
+});
+
+test("text with a stored translation is never sent again, even after a restart", async () => {
+  const e1 = makeEnv(async (q) => okResp(q));
+  await e1.send({ type: "kls:translate", lines: ["가", "나"] });
+  await new Promise((res) => setTimeout(res, 1000));
+  assert.equal(e1.store["tr:가"], "訳:가");
+  // A new worker (empty memory) with the same storage: only the new line is sent.
+  const e2 = makeEnv(async (q) => okResp(q), e1.store);
+  const r = await e2.send({ type: "kls:translate", lines: ["가", "나", "다"] });
+  assert.deepEqual([...r.lines], ["訳:가", "訳:나", "訳:다"]);
+  assert.deepEqual(e2.calls, ["다"]);
+});
+
+test("existing glosses and word-log meanings are reused without sending", async () => {
+  const e = makeEnv(async (q) => okResp(q), {
+    glossCache: { 정말: "本当に" },
+    trCache: { "사랑해 너를": "愛してる君を" },
+    vocabLog: { words: { 노래: { meaning: "歌" }, 하늘: {} } }
+  });
+  const r = await e.send({ type: "kls:translate", lines: ["정말", "노래", "사랑해 너를", "하늘"] });
+  assert.deepEqual([...r.lines], ["本当に", "歌", "愛してる君を", "訳:하늘"]);
+  assert.deepEqual(e.calls, ["하늘"]);
+  assert.equal(e.store.trStoreVersion, 2);
 });
