@@ -184,13 +184,129 @@ async function fetchCaptionJson3(baseUrl) {
   }
 }
 
-async function gtxTranslate(text, sl = "ko", tl = "ja") {
+// ---- Translation throttle -----------------------------------------------------------------
+// Google answers too many requests from one address with a redirect to google.com/sorry (a
+// CAPTCHA page) or HTTP 429. fetch then failed with "Failed to fetch" (the redirect target is not
+// in host_permissions) and every song kept sending more requests, which kept the block alive.
+// Now: requests are spaced out, a block pauses all translation (30 min, doubling up to 6 h,
+// reset by the first success), and the pause survives service-worker restarts.
+const TR_MIN_GAP_MS = 350;
+const TR_MAX_REQUESTS_PER_CALL = 24;
+const TR_BLOCK_FIRST_MS = 30 * 60 * 1000;
+const TR_BLOCK_MAX_MS = 6 * 60 * 60 * 1000;
+let trQueue = Promise.resolve();
+let trLastAt = 0;
+let trBlock = null; // { until, ms } once loaded
+let trBlockLoaded = null;
+
+class TranslateBlockedError extends Error {
+  constructor(until, reason) {
+    super(`翻訳を一時停止中（Googleの利用制限: ${reason}）`);
+    this.name = "TranslateBlockedError";
+    this.until = until;
+  }
+}
+
+function loadTrBlock() {
+  if (!trBlockLoaded) {
+    trBlockLoaded = new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(["trBlock"], (s) => {
+          const b = s && s.trBlock;
+          trBlock = b && Number(b.until) ? { until: Number(b.until), ms: Number(b.ms) || TR_BLOCK_FIRST_MS } : { until: 0, ms: 0 };
+          resolve(trBlock);
+        });
+      } catch (_) {
+        trBlock = { until: 0, ms: 0 };
+        resolve(trBlock);
+      }
+    });
+  }
+  return trBlockLoaded;
+}
+
+function setTrBlock(next) {
+  trBlock = next;
+  try {
+    chrome.storage.local.set({ trBlock: next });
+  } catch (_) {}
+}
+
+function noteTrBlocked(reason) {
+  const ms = trBlock && trBlock.ms ? Math.min(TR_BLOCK_MAX_MS, trBlock.ms * 2) : TR_BLOCK_FIRST_MS;
+  const until = Date.now() + ms;
+  setTrBlock({ until, ms });
+  logError({
+    kind: "translate_rate_limited",
+    target: "",
+    videoId: "",
+    detail: `${reason}。${new Date(until).toLocaleString("ja-JP")}まで翻訳を止める（${Math.round(ms / 60000)}分）`
+  });
+  return until;
+}
+
+// Persistent cache of line/word translations so a replayed song is not sent again.
+const TR_STORE_MAX = 4000;
+let trStoreLoaded = null;
+let trStoreTimer = null;
+
+function loadTrStore() {
+  if (!trStoreLoaded) {
+    trStoreLoaded = new Promise((resolve) => {
+      try {
+        chrome.storage.local.get(["trCache"], (s) => {
+          const obj = s && s.trCache && typeof s.trCache === "object" ? s.trCache : {};
+          for (const [k, v] of Object.entries(obj)) if (!trCache.has(k) && v) trCache.set(k, v);
+          resolve();
+        });
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+  return trStoreLoaded;
+}
+
+function saveTrStoreSoon() {
+  if (trStoreTimer) return;
+  trStoreTimer = setTimeout(() => {
+    trStoreTimer = null;
+    const entries = [...trCache.entries()].slice(-TR_STORE_MAX);
+    try {
+      chrome.storage.local.set({ trCache: Object.fromEntries(entries) });
+    } catch (_) {}
+  }, 1500);
+}
+
+// One request at a time, at least TR_MIN_GAP_MS apart, across all tabs.
+function gtxTranslate(text, sl = "ko", tl = "ja") {
+  const run = trQueue.then(async () => {
+    await loadTrBlock();
+    if (trBlock.until > Date.now()) throw new TranslateBlockedError(trBlock.until, "停止期間中");
+    const wait = trLastAt + TR_MIN_GAP_MS - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    trLastAt = Date.now();
+    return gtxRequest(text, sl, tl);
+  });
+  trQueue = run.catch(() => {});
+  return run;
+}
+
+async function gtxRequest(text, sl, tl) {
   const resp = await fetch(TR_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-    body: `client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(text)}`
+    body: `client=gtx&sl=${sl}&tl=${tl}&dt=t&q=${encodeURIComponent(text)}`,
+    redirect: "manual"
   });
+  if (resp.type === "opaqueredirect" || (resp.status >= 300 && resp.status < 400)) {
+    throw new TranslateBlockedError(noteTrBlocked("google.com/sorry へのリダイレクト"), "リダイレクト");
+  }
+  if (resp.status === 429 || resp.status === 503) {
+    throw new TranslateBlockedError(noteTrBlocked(`HTTP ${resp.status}`), `HTTP ${resp.status}`);
+  }
   if (!resp.ok) throw new Error(`翻訳 HTTP ${resp.status}`);
+  if (trBlock && trBlock.ms) setTrBlock({ until: 0, ms: 0 });
   const data = await resp.json();
   return (Array.isArray(data && data[0]) ? data[0] : [])
     .map((seg) => (seg && typeof seg[0] === "string" ? seg[0] : ""))
@@ -202,7 +318,13 @@ async function gtxTranslate(text, sl = "ko", tl = "ja") {
 // ctx = { videoId, title, site, scope: "line" | "word" } is only used for the error log.
 async function translateLines(lines, ctx) {
   const src = (Array.isArray(lines) ? lines : []).map((l) => String(l || "").replace(/\s+/g, " ").trim());
+  await loadTrStore();
+  await loadTrBlock();
   const out = src.map((l) => (trCache.has(l) ? trCache.get(l) : ""));
+  if (trBlock.until > Date.now() && src.some((l) => l && !trCache.has(l))) {
+    // Paused: answer from the cache only and do not log every line again.
+    return { ok: false, lines: out, error: "translate_blocked", blockedUntil: trBlock.until };
+  }
   const todo = src.map((l, i) => i).filter((i) => src[i] && !trCache.has(src[i]));
   const chunks = [];
   let cur = [];
@@ -224,22 +346,44 @@ async function translateLines(lines, ctx) {
     site: (ctx && ctx.site) || "youtube"
   };
   let error = "";
-  try {
-    for (const chunk of chunks) {
-      let parts = (await gtxTranslate(chunk.map((i) => src[i]).join("\n"))).split("\n");
-      if (parts.length !== chunk.length) {
-        // Line breaks were merged; translate one by one so lines stay matched.
-        parts = [];
-        for (const i of chunk) parts.push(await gtxTranslate(src[i]));
-      }
-      chunk.forEach((i, k) => {
+  let blockedUntil = 0;
+  let budget = TR_MAX_REQUESTS_PER_CALL;
+  // Translates a group of lines in one request. When Google merges line breaks the counts no
+  // longer match; the group is then split in half and retried (not one request per line, which
+  // sent up to 300 requests for one song and triggered Google's block).
+  async function translateGroup(group) {
+    if (!group.length) return;
+    if (budget <= 0) throw new Error("1回の依頼で送れる翻訳要求の上限に達した");
+    budget -= 1;
+    const parts = (await gtxTranslate(group.map((i) => src[i]).join("\n"))).split("\n");
+    if (parts.length === group.length) {
+      group.forEach((i, k) => {
         const v = String(parts[k] || "").trim();
         out[i] = v;
         if (v) cacheSet(trCache, CACHE_MAX.tr, src[i], v);
       });
+      return;
     }
+    if (group.length === 1) {
+      const v = parts.join(" ").trim();
+      out[group[0]] = v;
+      if (v) cacheSet(trCache, CACHE_MAX.tr, src[group[0]], v);
+      return;
+    }
+    const mid = Math.ceil(group.length / 2);
+    await translateGroup(group.slice(0, mid));
+    await translateGroup(group.slice(mid));
+  }
+  try {
+    for (const chunk of chunks) await translateGroup(chunk);
   } catch (err) {
+    if (err && err.name === "TranslateBlockedError") blockedUntil = err.until;
     error = String(err && err.message ? err.message : err);
+  }
+  if (todo.some((i) => out[i])) saveTrStoreSoon();
+  if (blockedUntil) {
+    // Already logged once as translate_rate_limited; the lines will be retried after the pause.
+    return { ok: false, lines: out, error: "translate_blocked", blockedUntil };
   }
   // Report what could not be translated (capped so one bad request does not flood the log).
   let failed = 0;

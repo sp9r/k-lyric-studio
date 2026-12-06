@@ -756,7 +756,10 @@
       chrome.runtime.sendMessage({ type: "kls:translate", lines: targets.map((w) => w.key) }, (r) => resolve(r || { ok: false }));
     });
     if (!resp || !resp.ok || !Array.isArray(resp.lines)) {
-      state.freqMessage = "翻訳の取得に失敗しました";
+      state.freqMessage =
+        resp && resp.error === "translate_blocked"
+          ? `Googleの利用制限で翻訳を一時停止中です（${new Date(resp.blockedUntil).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}頃に再開）`
+          : "翻訳の取得に失敗しました";
       renderFreqPane();
       return;
     }

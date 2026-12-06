@@ -710,7 +710,8 @@
     for (const c of state.rawCues) {
       for (const part of String(c.ko || "").split(/\s+/)) {
         const clean = Dict.cleanHangulWord(part);
-        if (clean && !seen.has(clean)) {
+        // Only Korean words get a gloss (English words like "But" were being sent too).
+        if (clean && /[가-힣]/.test(clean) && !seen.has(clean)) {
           seen.add(clean);
           words.push(clean);
         }
@@ -756,11 +757,17 @@
         }
       });
       bump();
+      if (res.error === "translate_blocked") break;
     }
     const keys = Object.keys(cache);
     if (keys.length > GLOSS_CACHE_MAX) keys.slice(0, keys.length - GLOSS_CACHE_MAX).forEach((k) => delete cache[k]);
     storageSet({ glossCache: cache });
     glossCacheLoaded = null;
+  }
+
+  function blockedClock(ms) {
+    const d = new Date(Number(ms) || Date.now());
+    return `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
 
   // Fill in Japanese for lines that have no translation (LRCLIB lyrics, pasted LRC).
@@ -781,7 +788,12 @@
         }
       });
     }
-    state.translationNote = res && res.ok ? "訳は機械翻訳" : "訳の取得に失敗";
+    state.translationNote =
+      res && res.ok
+        ? "訳は機械翻訳"
+        : res && res.error === "translate_blocked"
+          ? `訳はGoogleの利用制限で一時停止中（${blockedClock(res.blockedUntil)}頃に再開）`
+          : "訳の取得に失敗";
     applyCuesWithOffset();
   }
 
