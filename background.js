@@ -1,4 +1,4 @@
-importScripts("lib/errorlog.js");
+importScripts("lib/errorlog.js", "lib/hangul.js", "lib/dictionary.js", "lib/tr_queue.js");
 
 const lrcCache = new Map();
 const trCache = new Map();
@@ -54,6 +54,7 @@ function flushErrors() {
     )
     .catch(() => {});
 }
+const TrQ = self.KLyricTrQueue;
 const TR_ENDPOINT = "https://translate.googleapis.com/translate_a/single";
 
 // The review studio embeds YouTube players inside an extension page. YouTube refuses embeds that
@@ -438,6 +439,15 @@ async function translateLines(lines, ctx) {
     if (err && err.name === "TranslateBlockedError") blockedUntil = err.until;
     error = String(err && err.message ? err.message : err);
   }
+  if (ctx && ctx.onlyUsable) {
+    // Keep only translations worth storing (not empty, not the Korean source, not still Korean).
+    for (const i of todo) {
+      if (out[i] && !TrQ.isUsableTranslation(src[i], out[i])) {
+        trCache.delete(src[i]);
+        out[i] = "";
+      }
+    }
+  }
   persistTranslations(todo.filter((i) => out[i]).map((i) => [src[i], out[i]]));
   if (blockedUntil) {
     // Already logged once as translate_rate_limited; the lines will be retried after the pause.
@@ -459,6 +469,108 @@ async function translateLines(lines, ctx) {
   if (error) return { ok: false, lines: out, error };
   return { ok: true, lines: out };
 }
+
+// ---- Background queue for untranslated words ---------------------------------------------
+// The word log records every word of every subtitle, but a translation is only fetched when a
+// word is shown or the studio button is used, so most words stayed untranslated. This queue
+// translates a few of the most frequent ones every few minutes through translateLines (same
+// spacing, block detection and "tr:" storage). It only writes "tr:" keys; the studio copies
+// them into the word log, so the 16 MB log is never written back from here.
+const TR_QUEUE_ALARM = "kls-tr-queue";
+const TR_QUEUE_PERIOD_MIN = 3;
+const TR_QUEUE_BATCH = 40;
+const TR_QUEUE_SCAN_MAX = 6000;
+const TR_QUEUE_SCAN_CHUNK = 500;
+const TR_QUEUE_SKIP_MAX = 3000;
+const TR_QUEUE_IDLE_MS = 30 * 1000;
+let lastTranslateRequestAt = 0;
+let trQueueRunning = false;
+
+async function runTrQueueOnce() {
+  if (trQueueRunning) return { skipped: "running" };
+  trQueueRunning = true;
+  try {
+    const cfg = await storageGet(["settings"]);
+    if (cfg.settings && cfg.settings.autoTranslateVocab === false) return { skipped: "off" };
+    await loadTrBlock();
+    if (trBlock.until > Date.now()) return { skipped: "blocked" };
+    if (Date.now() - lastTranslateRequestAt < TR_QUEUE_IDLE_MS) return { skipped: "recent" };
+    await migrateTrStore();
+
+    const st = await storageGet(["vocabLog", "trQueueSkip", "trQueueStats"]);
+    const words = (st.vocabLog && st.vocabLog.words) || {};
+    const skip = st.trQueueSkip && typeof st.trQueueSkip === "object" ? st.trQueueSkip : {};
+    const prev = st.trQueueStats && typeof st.trQueueStats === "object" ? st.trQueueStats : {};
+    const meaningOf = (k) => (words[k] && words[k].meaning) || "";
+    const dictMeaning = (k) => (self.KLyricDict && self.KLyricDict.BASE_DICT[k] && self.KLyricDict.BASE_DICT[k].meaning) || "";
+    const untranslatedTotal = TrQ.pickUntranslated(words, (k) => Boolean(meaningOf(k)), Infinity).length;
+    const ranked = TrQ.pickUntranslated(words, (k) => Boolean(meaningOf(k)) || Boolean(skip[k]), TR_QUEUE_SCAN_MAX, (k) => meaningOf(k) || dictMeaning(k));
+
+    // Words that already have a "tr:" translation (the studio copies those into the log later).
+    const targets = [];
+    let alreadyStored = 0;
+    for (let i = 0; i < ranked.length && targets.length < TR_QUEUE_BATCH; i += TR_QUEUE_SCAN_CHUNK) {
+      const chunk = ranked.slice(i, i + TR_QUEUE_SCAN_CHUNK);
+      const found = await storageGet(chunk.map(trKey));
+      for (const k of chunk) {
+        if (found[trKey(k)]) alreadyStored += 1;
+        else if (targets.length < TR_QUEUE_BATCH) targets.push(k);
+      }
+    }
+    const stats = { translated: Number(prev.translated) || 0, lastRunAt: Date.now(), lastError: "", remainingEstimate: Math.max(0, untranslatedTotal - alreadyStored) };
+    if (!targets.length) {
+      stats.remainingEstimate = 0;
+      await storageSetAsync({ trQueueStats: stats });
+      return { skipped: "empty", stats };
+    }
+
+    const resp = await translateLines(targets, { scope: "word", onlyUsable: true });
+    const lines = (resp && resp.lines) || [];
+    let ok = 0;
+    const failedNow = {};
+    targets.forEach((k, i) => {
+      if (lines[i]) ok += 1;
+      else if (resp && resp.ok) failedNow[k] = Date.now();
+    });
+    stats.translated += ok;
+    stats.remainingEstimate = Math.max(0, stats.remainingEstimate - ok);
+    if (resp && !resp.ok) stats.lastError = resp.error || "error";
+    const writes = { trQueueStats: stats };
+    if (Object.keys(failedNow).length) {
+      const merged = { ...skip, ...failedNow };
+      const keys = Object.keys(merged);
+      if (keys.length > TR_QUEUE_SKIP_MAX) {
+        keys.sort((a, b) => merged[a] - merged[b]).slice(0, keys.length - TR_QUEUE_SKIP_MAX).forEach((k) => delete merged[k]);
+      }
+      writes.trQueueSkip = merged;
+    }
+    await storageSetAsync(writes);
+    return { ran: true, requested: targets.length, translated: ok, stats };
+  } catch (e) {
+    try {
+      const prevStats = (await storageGet(["trQueueStats"])).trQueueStats || {};
+      await storageSetAsync({ trQueueStats: { ...prevStats, lastRunAt: Date.now(), lastError: String(e && e.message ? e.message : e) } });
+    } catch (_) {}
+    return { error: String(e && e.message ? e.message : e) };
+  } finally {
+    trQueueRunning = false;
+  }
+}
+
+function setupTrQueueAlarm() {
+  try {
+    if (!chrome.alarms) return;
+    chrome.alarms.get(TR_QUEUE_ALARM, (a) => {
+      if (!a) chrome.alarms.create(TR_QUEUE_ALARM, { delayInMinutes: TR_QUEUE_PERIOD_MIN, periodInMinutes: TR_QUEUE_PERIOD_MIN });
+    });
+    chrome.alarms.onAlarm.addListener((alarm) => {
+      if (alarm && alarm.name === TR_QUEUE_ALARM) runTrQueueOnce();
+    });
+  } catch (e) {
+    console.warn("[K-Lyric] translation queue alarm:", e && e.message);
+  }
+}
+setupTrQueueAlarm();
 
 async function callBridge(baseUrl, path, payload) {
   try {
@@ -489,6 +601,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === "kls:translate") {
+    lastTranslateRequestAt = Date.now();
     translateLines(msg.lines, msg.ctx).then(sendResponse);
     return true;
   }

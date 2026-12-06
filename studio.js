@@ -3,6 +3,7 @@
   const SRS = window.KLyricSRS;
   const Aligned = window.KLyricAligned;
   const VocabLog = window.KLyricVocabLog;
+  const TrQ = window.KLyricTrQueue;
 
   const PLAY_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
   const SPEAK_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>`;
@@ -86,6 +87,9 @@
     clozeIdx: 0,
     clozeAnswered: null,
     freqMessage: "",
+    // Translations found under "tr:" keys (words and candidate stems) and the keys already looked up.
+    trFill: {},
+    trChecked: new Set(),
     errorLog: []
   };
 
@@ -592,6 +596,84 @@
     }
   }
 
+  // Meaning of a word for guessing: the word log, translations found under "tr:" keys, the built-in dictionary.
+  function guessLookup(key) {
+    const w = state.vocabLog && state.vocabLog.words && state.vocabLog.words[key];
+    if (w && w.meaning) return w.meaning;
+    if (state.trFill[key]) return state.trFill[key];
+    const d = Dict && Dict.BASE_DICT && Dict.BASE_DICT[key];
+    return d && d.meaning ? d.meaning : "";
+  }
+
+  function freqGuessHtml(key) {
+    const g = TrQ ? TrQ.lemmaFallback(key, guessLookup) : null;
+    if (!g) return `<span class="kls-muted">意味未登録（「未訳の単語を訳す」で補完可）</span>`;
+    return `<span class="kls-muted" title="語幹から推定した意味です">≈ ${esc(g.stem)}: ${esc(g.meaning)} ＋ ${esc(g.suffix)} ${esc(g.suffixMeaning)}（推定）</span>`;
+  }
+
+  // Words without a meaning may already have a translation under "tr:" (saved by the background
+  // queue, word glosses or lines). Read those keys, plus the keys of their possible stems, in one
+  // call, then copy them into the word log in memory. The log is written back together with the
+  // next save the studio already does (translate button, deleting a video), not on every view.
+  let trHydrating = false;
+  async function hydrateFreqTranslations(rows) {
+    if (!TrQ || trHydrating || !hasChromeStorage()) return;
+    const targets = rows.filter((w) => !w.meaning && !state.trChecked.has(w.key)).map((w) => w.key);
+    if (!targets.length) return;
+    trHydrating = true;
+    try {
+      const keys = new Set();
+      for (const k of targets) {
+        keys.add(k);
+        for (const c of TrQ.stemCandidates(k)) {
+          keys.add(c.stem);
+          keys.add(c.stem + "다");
+        }
+      }
+      const need = [...keys].filter((k) => !state.trChecked.has(k));
+      const found = await storageGet(need.map((k) => "tr:" + k));
+      for (const k of need) {
+        state.trChecked.add(k);
+        const v = found["tr:" + k];
+        if (v) state.trFill[k] = v;
+      }
+      let changed = 0;
+      const words = state.vocabLog && state.vocabLog.words ? state.vocabLog.words : {};
+      for (const k of targets) {
+        state.trChecked.add(k);
+        const tr = state.trFill[k];
+        if (tr && words[k] && !words[k].meaning && TrQ.isUsableTranslation(k, tr)) {
+          words[k].meaning = tr;
+          changed += 1;
+        }
+      }
+      if (changed || targets.length) renderFreqPane();
+    } finally {
+      trHydrating = false;
+    }
+  }
+
+  async function refreshAutoProgress(store) {
+    const el = document.getElementById("freq-auto-progress");
+    if (!el) return;
+    const all = Object.entries((store && store.words) || {}).filter(([k]) => TrQ && TrQ.hasHangul(k));
+    const done = all.filter(([, w]) => w && w.meaning).length;
+    const fmt = (t) => new Date(t).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    let text = `訳あり ${done} / ${all.length}語（${all.length ? Math.round((done / all.length) * 100) : 0}%）`;
+    if (hasChromeStorage()) {
+      const s = await storageGet(["trQueueStats", "trBlock", "settings"]);
+      const q = s.trQueueStats || {};
+      if (s.settings && s.settings.autoTranslateVocab === false) text += " ・ 自動翻訳: オフ（設定でオンにできます）";
+      else {
+        text += q.lastRunAt ? ` ・ 自動翻訳 最終実行 ${fmt(q.lastRunAt)}（累計 ${Number(q.translated) || 0}語）` : " ・ 自動翻訳: まだ実行されていません";
+        if (q.remainingEstimate) text += ` ・ 残り約${q.remainingEstimate}語`;
+        if (q.lastError && q.lastError !== "translate_blocked") text += ` ・ 直近のエラー: ${q.lastError}`;
+      }
+      if (s.trBlock && Number(s.trBlock.until) > Date.now()) text += ` ・ Googleの利用制限で停止中（${fmt(s.trBlock.until)}頃に再開予定）`;
+    }
+    el.textContent = text;
+  }
+
   function renderFreqPane() {
     if (!VocabLog) return;
     const store = VocabLog.normalizeStore(state.vocabLog);
@@ -609,6 +691,8 @@
 
     const listEl = document.getElementById("freq-word-list");
     listEl.innerHTML = "";
+    hydrateFreqTranslations(rows.slice(0, 200));
+    refreshAutoProgress(store);
     if (!rows.length) {
       listEl.innerHTML = `<div class="kls-word-empty">${allWords.length ? "条件に一致する単語がありません。" : "まだ動画からの記録がありません。YouTube（字幕ON・動画の＋ボタン）または YouTube Music で韓国語の動画・曲を扱うと自動でここに溜まります。"}</div>`;
     } else {
@@ -633,7 +717,7 @@
               </span>
             </div>
             <div class="kls-card-aligned">${alignedReadingHtml(cardLike)}</div>
-            <div>${w.meaning ? esc(w.meaning) : `<span class="kls-muted">意味未登録（「未訳の単語を訳す」で補完可）</span>`}</div>
+            <div>${w.meaning ? esc(w.meaning) : freqGuessHtml(w.key)}</div>
             ${renderExamplesHtml(w.occurrences || [], 3)}
             ${renderOccurrencesHtml(w.occurrences, 3)}
           </div>
@@ -753,7 +837,7 @@
       return;
     }
     const resp = await new Promise((resolve) => {
-      chrome.runtime.sendMessage({ type: "kls:translate", lines: targets.map((w) => w.key) }, (r) => resolve(r || { ok: false }));
+      chrome.runtime.sendMessage({ type: "kls:translate", lines: targets.map((w) => w.key), ctx: { scope: "word", onlyUsable: true } }, (r) => resolve(r || { ok: false }));
     });
     if (!resp || !resp.ok || !Array.isArray(resp.lines)) {
       state.freqMessage =
@@ -766,7 +850,7 @@
     let updated = 0;
     targets.forEach((w, idx) => {
       const tr = String(resp.lines[idx] || "").trim();
-      if (tr && store.words[w.key]) {
+      if (tr && (!TrQ || TrQ.isUsableTranslation(w.key, tr)) && store.words[w.key]) {
         store.words[w.key].meaning = tr;
         if (state.savedCards[w.key] && !state.savedCards[w.key].meaning) {
           state.savedCards[w.key].meaning = tr;
