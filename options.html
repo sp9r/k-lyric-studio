@@ -141,6 +141,17 @@
 
         <section class="ui-form-section kls-section-stack">
           <div>
+            <h2 class="ui-section-title">学習アプリの同期サーバー</h2>
+            <p class="ui-section-desc">K-Lyric Learn（学習アプリ）の同期サーバーのURLです。頻出単語帳の「学習アプリへ単語帳を送る」で、単語帳・保存カード・保存済みの訳をここへ送ります。Tailscaleの中だけで使います。</p>
+          </div>
+          <div class="kls-bridge-field">
+            <label class="kls-muted" for="opt-learn-url">同期サーバーURL</label>
+            <input id="opt-learn-url" type="text" class="kls-input" placeholder="https://raspberrypi.tail026ab1.ts.net/klearn/" />
+          </div>
+        </section>
+
+        <section class="ui-form-section kls-section-stack">
+          <div>
             <h2 class="ui-section-title">ローカルAI連携（オプション）</h2>
             <p class="ui-section-desc">既定はオフです。有効にすると、字幕がない動画の音声文字起こしや文脈解説をローカルサーバー経由で利用できます。</p>
           </div>

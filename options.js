@@ -12,7 +12,8 @@
     showQuickRecord: true,
     autoTranslateVocab: true,
     enableBridge: false,
-    bridgeUrl: "http://127.0.0.1:8788"
+    bridgeUrl: "http://127.0.0.1:8788",
+    learnSyncUrl: ""
   };
 
   function hasChromeStorage() {
@@ -58,6 +59,7 @@
     document.getElementById("opt-shortcuts").checked = Boolean(settings.shortcutsEnabled);
     document.getElementById("opt-bridge").checked = Boolean(settings.enableBridge);
     document.getElementById("opt-bridge-url").value = settings.bridgeUrl || "http://127.0.0.1:8788";
+    document.getElementById("opt-learn-url").value = settings.learnSyncUrl || "";
   }
 
   async function save() {
@@ -73,7 +75,8 @@
       autoPauseOnClick: document.getElementById("opt-autopause").checked,
       shortcutsEnabled: document.getElementById("opt-shortcuts").checked,
       enableBridge: document.getElementById("opt-bridge").checked,
-      bridgeUrl: document.getElementById("opt-bridge-url").value.trim() || "http://127.0.0.1:8788"
+      bridgeUrl: document.getElementById("opt-bridge-url").value.trim() || "http://127.0.0.1:8788",
+      learnSyncUrl: document.getElementById("opt-learn-url").value.trim()
     };
     await storageSet({ settings });
     document.documentElement.setAttribute("data-theme", settings.theme);

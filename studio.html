@@ -244,12 +244,17 @@
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                     <span>バックアップ書き出し</span>
                   </button>
+                  <button id="btn-send-learn" type="button" class="kls-btn is-primary" title="K-Lyric Learn の同期サーバーへ、単語帳・保存カード・保存済みの訳を送ります">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                    <span>学習アプリへ単語帳を送る</span>
+                  </button>
                   <button id="btn-export-tsv" type="button" class="kls-btn">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                     <span>表形式で書き出し</span>
                   </button>
                 </div>
               </div>
+              <div id="learn-send-status" class="kls-muted" style="margin-top:6px;">学習アプリの同期サーバーは、オプションで設定します。</div>
               <textarea id="import-box" class="kls-textarea" rows="3" placeholder="表データ（タブ区切り・カンマ区切り: 単語, 基本形, 発音ハングル, カタカナ, ローマ字, 意味）を貼り付け"></textarea>
               <div style="display:flex;justify-content:flex-end;">
                 <button id="btn-import-run" type="button" class="kls-btn">
@@ -438,6 +443,7 @@
   <script src="lib/srs.js"></script>
   <script src="lib/tr_queue.js"></script>
   <script src="lib/vocab_log.js"></script>
+  <script src="lib/learn_sync.js"></script>
   <script src="lib/errorlog.js"></script>
   <script src="lib/understand.js"></script>
   <script src="studio_errors.js"></script>

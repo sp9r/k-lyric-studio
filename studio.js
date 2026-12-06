@@ -1060,6 +1060,30 @@
     document.getElementById("btn-export-json").onclick = () => {
       downloadText("k-lyric-studio-cards.json", JSON.stringify(Object.values(state.savedCards), null, 2), "application/json");
     };
+    document.getElementById("btn-send-learn").onclick = async () => {
+      const LS = window.KLyricLearnSync;
+      const status = document.getElementById("learn-send-status");
+      const btn = document.getElementById("btn-send-learn");
+      const st = await storageGet(["settings"]);
+      const base = LS && LS.normalizeBase(st.settings && st.settings.learnSyncUrl);
+      if (!base) {
+        status.textContent = "オプションの「学習アプリの同期サーバーURL」を入れてください。";
+        return;
+      }
+      btn.disabled = true;
+      status.textContent = "送る準備をしています…";
+      try {
+        const all = await new Promise((resolve) => chrome.storage.local.get(null, resolve));
+        const { payload, counts } = LS.buildPayload(all);
+        status.textContent = `送信中…(単語${counts.words}語、保存カード${counts.savedCards}枚)`;
+        await LS.send(base, payload, counts);
+        status.textContent = `送りました: 単語${counts.words}語(訳あり${counts.withMeaning}語、うち保存済みの訳から${counts.filled}語を補完)・動画${counts.videos}本・保存カード${counts.savedCards}枚`;
+      } catch (e) {
+        status.textContent = "送れませんでした: " + (e && e.message ? e.message : e) + "(サーバーのURLとTailscaleの接続を確認してください)";
+      } finally {
+        btn.disabled = false;
+      }
+    };
     document.getElementById("btn-export-tsv").onclick = () => {
       downloadText("k-lyric-studio-cards.tsv", SRS.exportCardsToTsv(Object.values(state.savedCards)), "text/tab-separated-values");
     };
