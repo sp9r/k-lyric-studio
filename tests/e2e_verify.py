@@ -484,7 +484,7 @@ def run_e2e() -> None:
                     const sp = row.querySelector('span').getBoundingClientRect();
                     return { id: row.querySelector('input').id, cbTop: cb.top, spTop: sp.top, cbRight: cb.right, spLeft: sp.left, topDiff: Math.abs(cb.top - sp.top) };
                 })""")
-                assert len(rows) == 7, f"Expected 7 check rows, got {len(rows)}"
+                assert len(rows) == 8, f"Expected 8 check rows, got {len(rows)}"
                 for r in rows:
                     assert r["topDiff"] <= 6 and r["cbRight"] <= r["spLeft"], f"Checkbox misaligned at {theme} {vp_w}x{vp_h}: {r}"
                 if vp_w >= 640:

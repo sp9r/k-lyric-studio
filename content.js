@@ -5,6 +5,7 @@
   const Aligned = root.KLyricAligned;
   const Activation = root.KLyricActivation;
   const VocabLog = root.KLyricVocabLog;
+  const Tracks = root.KLyricTracks;
 
   const READING_MODES = [
     { id: "hybrid", label: "併用(カナ+ローマ字)" },
@@ -1303,12 +1304,8 @@
     const vid = state.meta.videoId || "";
     const tracks = Array.isArray(state.meta.captionTracks) ? state.meta.captionTracks : [];
     const hasTracks = tracks.length > 0;
-    const koTrack =
-      tracks.find((t) => String(t.languageCode).startsWith("ko") && t.kind !== "asr") ||
-      tracks.find((t) => String(t.languageCode).startsWith("ko"));
-    const jaTrack =
-      tracks.find((t) => String(t.languageCode).startsWith("ja") && t.kind !== "asr") ||
-      tracks.find((t) => String(t.languageCode).startsWith("ja"));
+    const koTrack = Tracks.pickKorean(tracks);
+    const jaTrack = Tracks.pickJapanese(tracks);
 
     // Guard against re-wiping loaded lyrics when minor metadata ticks arrive on playlist shuffle/auto-advance.
     if (!force && vid && vid === state.loadedVideoId && state.rawCues.length > 0) {
@@ -1372,7 +1369,7 @@
       return { stale: false, viaPage };
     };
 
-    let captionError = "";
+    let captionError = Tracks.onlyAutoKorean(tracks) ? AUTO_ONLY_LABEL : "";
     let fastMeta = null;
     // Failed attempts are only written to the error log when no source worked in the end;
     // a failure that a later fallback recovered is not something to fix.
@@ -1545,15 +1542,21 @@
       else if ((state.meta.isMusic || looksLikeSongTitle(state.meta.title)) && queries.length) {
         reportError("lrclib_no_match", { target: queries[0], detail: lrcHttpError || `検索語 ${queries.length}通りで同期歌詞なし` });
       }
-      reportError("caption_not_found", {
-        target: String(state.meta.title || vid),
-        detail: [captionError || "字幕トラックなし", plainFallbackLyrics ? "同期なしの歌詞のみあり" : ""].filter(Boolean).join(" / ")
-      });
+      // Skipping auto-generated captions is intended, so it is not something to fix.
+      if (captionError !== AUTO_ONLY_LABEL) {
+        reportError("caption_not_found", {
+          target: String(state.meta.title || vid),
+          detail: [captionError || "字幕トラックなし", plainFallbackLyrics ? "同期なしの歌詞のみあり" : ""].filter(Boolean).join(" / ")
+        });
+      }
     }
   }
 
+  const AUTO_ONLY_LABEL = "韓国語は自動字幕だけなので不使用";
+
   function captionErrorLabel(res) {
     const e = String((res && res.error) || "timeout");
+    if (e === "only auto korean track") return AUTO_ONLY_LABEL;
     if (e === "no korean track") return "韓国語字幕なし";
     if (e === "ad still playing") return "広告が終わらない";
     if (e === "timeout") return "応答なし";
@@ -1657,12 +1660,8 @@
       durationSec: Number(vd.lengthSeconds) || 0
     };
     const tracks = (data && data.captions && data.captions.playerCaptionsTracklistRenderer && data.captions.playerCaptionsTracklistRenderer.captionTracks) || [];
-    const koTrack =
-      tracks.find((t) => String(t.languageCode || "").startsWith("ko") && t.kind !== "asr") ||
-      tracks.find((t) => String(t.languageCode || "").startsWith("ko"));
-    const jaTrack =
-      tracks.find((t) => String(t.languageCode || "").startsWith("ja") && t.kind !== "asr") ||
-      tracks.find((t) => String(t.languageCode || "").startsWith("ja"));
+    const koTrack = Tracks.pickKorean(tracks);
+    const jaTrack = Tracks.pickJapanese(tracks);
 
     let cues = [];
     if (koTrack && koTrack.baseUrl) {

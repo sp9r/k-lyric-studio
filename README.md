@@ -88,12 +88,13 @@ flowchart LR
 ## ローカルテスト
 
 ```bash
-node --test tests/core.test.mjs tests/background_translate.test.mjs tests/tr_queue.test.mjs
+node --test tests/caption_tracks.test.mjs tests/core.test.mjs tests/background_translate.test.mjs tests/tr_queue.test.mjs
 python -m unittest discover -s tests -v
 ```
 
 ## 変更履歴
 
+- **v1.10.2**: 韓国語字幕がYouTubeの自動生成だけの動画では、その字幕を使わない（聞き間違いが読み・訳・単語帳に混ざるため）。人が付けた韓国語字幕があればそれを使い、なければ LRCLIB の歌詞を探す。どちらもないときは「字幕未検出（韓国語は自動字幕だけなので不使用）」と出す。
 - **v1.10.1**: 学習アプリの同期URLの既定値をラズパイ（https://raspberrypi.tail026ab1.ts.net/klearn/）にした。設定しなくても「学習アプリへ単語帳を送る」が使える。
 - **v1.10.0**: 学習アプリ（K-Lyric Learn）との連携。オプションに「学習アプリの同期サーバーURL」、頻出単語帳の「単語データの取り込み・書き出し」に「学習アプリへ単語帳を送る」ボタンを追加。単語帳（vocabLog）・保存カード・保存済みの訳（`tr:`キーと翻訳キャッシュを、訳が空の語に補完）をgzipで同期サーバーへ送る。手動のJSON書き出しは残してある。host_permissionsに `https://raspberrypi.tail026ab1.ts.net/*` を追加。
 - **v1.9.1**: 頻出単語帳の「訳あり」件数に、保存済みの訳（`tr:`キー）を含めるようにした（実データで1%表示→17%）。推定訳で、助詞を外した語幹を動詞の辞書形（〜다）につなげないようにし、動詞・形容詞の後の -는/-은 は連体形として出すようにした（例: 있는 = 있다 ＋ 連体形）。

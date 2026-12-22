@@ -213,8 +213,9 @@
   const capturedTimedtext = {};
   const timedtextBodies = {};
 
-  function ttKey(v, lang, tlang) {
-    return `${v}|${String(lang || "").split("-")[0]}|${tlang || ""}`;
+  // The kind is part of the key so an auto-generated track is never returned as the uploaded one.
+  function ttKey(v, lang, tlang, kind) {
+    return `${v}|${String(lang || "").split("-")[0]}|${tlang || ""}|${kind || ""}`;
   }
 
   function rememberTimedtext(url, text) {
@@ -227,7 +228,7 @@
       if (!text) return;
       const json = typeof text === "string" ? JSON.parse(text) : text;
       if (json && Array.isArray(json.events) && json.events.length) {
-        timedtextBodies[ttKey(v, u.searchParams.get("lang"), u.searchParams.get("tlang"))] = json;
+        timedtextBodies[ttKey(v, u.searchParams.get("lang"), u.searchParams.get("tlang"), u.searchParams.get("kind"))] = json;
       }
     } catch (_) {}
   }
@@ -355,7 +356,7 @@
 
   // Select a track in the player and wait for its response to come through.
   async function loadViaPlayer(player, videoId, track, tlang) {
-    const key = ttKey(videoId, track.languageCode, tlang);
+    const key = ttKey(videoId, track.languageCode, tlang, track.kind);
     if (timedtextBodies[key]) return timedtextBodies[key];
     const sel = tlang ? { ...track, translationLanguage: { languageCode: tlang, languageName: "日本語" } } : track;
     try { player.setOption("captions", "track", sel); } catch (_) {}
@@ -387,17 +388,15 @@
       }, 8000) || player.getPlayerResponse?.();
       if (!resp || resp.videoDetails?.videoId !== videoId) return reply({ ok: false, error: "player not ready", retry: true });
       const tracks = resp.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-      const pick = (list, lang) =>
-        list.find((t) => String(t.languageCode).startsWith(lang) && t.kind !== "asr") ||
-        list.find((t) => String(t.languageCode).startsWith(lang));
-      const koTrack = pick(tracks, "ko");
-      if (!koTrack) return reply({ ok: false, error: "no korean track" });
-      const jaTrack = pick(tracks, "ja");
+      const Tracks = window.KLyricTracks;
+      const koTrack = Tracks.pickKorean(tracks);
+      if (!koTrack) return reply({ ok: false, error: Tracks.onlyAutoKorean(tracks) ? "only auto korean track" : "no korean track" });
+      const jaTrack = Tracks.pickJapanese(tracks);
 
       const result = await withHiddenCaptions(player, async () => {
         const list = await playerTrackList(player);
-        const koP = pick(list, "ko");
-        const jaP = pick(list, "ja");
+        const koP = Tracks.pickKorean(list);
+        const jaP = Tracks.pickJapanese(list);
         if (!koP) return { ok: false, error: "player has no korean track", retry: true };
         let ko = await loadViaPlayer(player, videoId, koP);
         const captured = capturedTimedtext[videoId];
